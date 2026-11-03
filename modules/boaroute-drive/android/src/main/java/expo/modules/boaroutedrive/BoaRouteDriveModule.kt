@@ -4,6 +4,8 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -13,11 +15,13 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Base64
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.exception.Exceptions
 import expo.modules.kotlin.functions.Queues
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import java.io.ByteArrayOutputStream
 
 private const val WAZE = "com.waze"
 
@@ -87,6 +91,18 @@ class BoaRouteDriveModule : Module() {
       } else {
         start(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$WAZE"))) || start(Intent(Intent.ACTION_VIEW, link))
       }
+    }
+
+    // Every app that has a launcher icon (what the home screen lists), for the Screensaver Apps
+    // picker. Seen through the MAIN/LAUNCHER <queries> entry in the manifest, so no broad
+    // QUERY_ALL_PACKAGES permission is needed. Runs off the main thread.
+    AsyncFunction("getInstalledApps") {
+      launchableApps()
+    }
+
+    // One app's icon as a base64 PNG (no "data:" prefix), or null when it cannot be read.
+    AsyncFunction("getAppIcon") { packageName: String, sizePx: Int ->
+      appIconBase64(packageName, sizePx.coerceIn(24, 256))
     }
 
     // Resolves true when the note finished, false when it was replaced or interrupted.
@@ -273,6 +289,42 @@ class BoaRouteDriveModule : Module() {
     true
   } catch (_: PackageManager.NameNotFoundException) {
     false
+  }
+
+  /** Launchable apps, A to Z by name, without BOAROUTE itself. */
+  private fun launchableApps(): List<Map<String, String>> {
+    val pm = context.packageManager
+    val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    val found = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      pm.queryIntentActivities(query, PackageManager.ResolveInfoFlags.of(0))
+    } else {
+      @Suppress("DEPRECATION")
+      pm.queryIntentActivities(query, 0)
+    }
+    val own = context.packageName
+    return found
+      .mapNotNull { info ->
+        val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
+        if (pkg == own) return@mapNotNull null
+        val label = info.loadLabel(pm).toString().trim().ifEmpty { pkg }
+        mapOf("packageName" to pkg, "label" to label)
+      }
+      .distinctBy { it["packageName"] }
+      .sortedBy { it["label"]!!.lowercase() }
+  }
+
+  /** The launcher icon drawn at sizePx (adaptive icons included) as a base64 PNG. */
+  private fun appIconBase64(packageName: String, sizePx: Int): String? = try {
+    val drawable = context.packageManager.getApplicationIcon(packageName)
+    val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+    drawable.setBounds(0, 0, sizePx, sizePx)
+    drawable.draw(Canvas(bitmap))
+    val out = ByteArrayOutputStream()
+    bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+    bitmap.recycle()
+    Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+  } catch (_: Exception) {
+    null
   }
 
   private fun start(intent: Intent): Boolean {

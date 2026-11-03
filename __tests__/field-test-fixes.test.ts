@@ -183,6 +183,71 @@ describe('screensaver', () => {
     expect(saver).toContain('<AppShortcutBar dark centered max={4}');
     expect(saver).not.toMatch(/openSpotify|openEmail/);
   });
+
+  it('never ignores a tap on Clock In: it opens the store picker, or says to contact admin', () => {
+    expect(saver).toContain('clockTapAction(state, myStores.length)');
+    expect(saver).toMatch(/case 'no-stores':[\s\S]*Alert\.alert\(NO_STORES_TITLE, NO_STORES_MESSAGE\)/);
+    expect(saver).toMatch(/case 'pick-store':[\s\S]*router\.push\(\{ pathname: '\/pick-store'/);
+    // The old dead end: a bare haptic and nothing else for "no store chosen".
+    expect(saver).not.toMatch(/state\.kind === 'pick'\) return Haptics/);
+  });
+
+  it('keeps the chosen store in one place (the route params) so the chips and the picker agree', () => {
+    expect(saver).not.toMatch(/useState<string \| null>\(params\.storeId/);
+    expect(saver).toContain("router.setParams({ storeId: s.id })");
+    expect(saver).toContain("router.setParams({ storeId: '' })");
+    expect(saver).toContain('(params.storeId || null)');
+    const picker = read('src/app/pick-store.tsx');
+    expect(picker).toContain("router.dismissTo({ pathname: '/drive-mode', params: { storeId } })");
+  });
+
+  it('offers only the stores on this profile, on the chips and in the picker', () => {
+    expect(saver).toContain('nearestStores(here, myStores, 6)');
+    expect(saver).not.toMatch(/myStores\.length \? myStores : stores/);
+    expect(read('src/app/pick-store.tsx')).toContain('pickableStores(here, myStores, query)');
+  });
+
+  it('shows the whole store name on the chips: wraps and shrinks instead of cutting it off', () => {
+    expect(saver).not.toMatch(/maxWidth: 180/);
+    expect(saver).toMatch(/numberOfLines=\{3\} adjustsFontSizeToFit minimumFontScale=\{0\.8\}/);
+    expect(saver).toContain('width: chipWidth');
+    // The line under Clock In (the store name) may take two lines.
+    expect(saver).toMatch(/numberOfLines=\{2\} style=\{\{ color: subColor/);
+  });
+});
+
+describe('screensaver apps settings', () => {
+  const screen = read('src/app/screensaver-apps.tsx');
+  const kotlin = read('modules/boaroute-drive/android/src/main/java/expo/modules/boaroutedrive/BoaRouteDriveModule.kt');
+  const index = read('modules/boaroute-drive/index.ts');
+
+  it('is called Screensaver Apps, lists installed apps, and caps the choice at four', () => {
+    expect(screen).toContain('title="Screensaver Apps"');
+    expect(screen).toContain('loadInstalledApps()');
+    expect(screen).toContain('MAX_SHORTCUTS');
+    expect(screen).toContain("toggleShortcutApp(app)");
+  });
+
+  it('lists installed apps through the app\'s own native module, not a new dependency', () => {
+    expect(kotlin).toContain('AsyncFunction("getInstalledApps")');
+    expect(kotlin).toContain('Intent.CATEGORY_LAUNCHER');
+    expect(kotlin).toContain('AsyncFunction("getAppIcon")');
+    expect(index).toMatch(/getInstalledApps\?\(\)/);
+    expect(index).toMatch(/getAppIcon\?\(/);
+    const pkg = JSON.parse(read('package.json'));
+    expect(Object.keys({ ...pkg.dependencies, ...pkg.devDependencies })).not.toContain('react-native-device-info');
+  });
+
+  it('guards the native calls so an older build keeps working', () => {
+    const svc = read('src/services/installed-apps.ts');
+    expect(svc).toContain("typeof BoaRouteDrive?.getInstalledApps === 'function'");
+    expect(svc).toContain("typeof BoaRouteDrive?.getAppIcon !== 'function'");
+  });
+
+  it('shows an installed app\'s own icon on the Screen Saver tiles', () => {
+    expect(read('src/components/AppShortcutBar.tsx')).toContain('<AppIcon app={app}');
+    expect(read('src/components/AppIcon.tsx')).toContain('data:image/png;base64,');
+  });
 });
 
 describe('new screens are wired in', () => {
@@ -190,8 +255,8 @@ describe('new screens are wired in', () => {
   const home = read('src/app/(tabs)/index.tsx');
   const me = read('src/app/(tabs)/profile.tsx');
 
-  it('registers Promotions, the promotion form and Home shortcuts', () => {
-    for (const name of ['promotions', 'promotion-edit', 'app-shortcuts']) {
+  it('registers Promotions, the promotion form, Screensaver Apps and the store picker', () => {
+    for (const name of ['promotions', 'promotion-edit', 'screensaver-apps', 'pick-store']) {
       expect(layout).toContain(`<Stack.Screen name="${name}"`);
       expect(fs.existsSync(path.join(root, 'src/app', `${name}.tsx`))).toBe(true);
     }
@@ -200,7 +265,8 @@ describe('new screens are wired in', () => {
   it('shows the quick apps and a Promotions tile on Home, and links both from Me', () => {
     expect(home).toContain('<AppShortcutBar />');
     expect(home).toContain("router.push('/promotions')");
-    expect(me).toContain('href="/app-shortcuts"');
+    expect(me).toContain('href="/screensaver-apps"');
+    expect(me).toContain('label="Screensaver Apps"');
     expect(me).toContain('href="/promotions"');
   });
 

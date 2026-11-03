@@ -1,7 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { useKeepAwake } from 'expo-keep-awake';
-import * as Location from 'expo-location';
 import { router, useLocalSearchParams } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
 import { StatusBar } from 'expo-status-bar';
@@ -14,11 +13,11 @@ import { AppShortcutBar } from '@/components/AppShortcutBar';
 import { BRLogo } from '@/components/BRLogo';
 import { Txt } from '@/components/Txt';
 import { VisitLimitModal } from '@/components/VisitLimitModal';
+import { useHere } from '@/hooks/useHere';
 import { useNow } from '@/hooks/useNow';
-import { ARRIVED_M, burnInOffset, clockButtonState, nearestStores } from '@/lib/drive-mode';
-import type { LatLng } from '@/lib/types';
+import { ARRIVED_M, NO_STORES_MESSAGE, NO_STORES_TITLE, burnInOffset, clockButtonState, clockTapAction, formatDistance, nearestStores } from '@/lib/drive-mode';
 import { isVisitLimitError } from '@/lib/visit-limits';
-import { formatDuration } from '@/lib/visit-timer';
+import { formatCountdown, formatDuration } from '@/lib/visit-timer';
 import { useData } from '@/providers/DataProvider';
 import { hasBackgroundAlertsPermission, isHazardWatchRunning, startHazardWatch } from '@/services/hazard-watch';
 
@@ -31,35 +30,12 @@ const DIM = 'rgba(245,240,230,0.55)';
 const ON_GOLD = '#1A1407';
 const ON_GOLD_DIM = 'rgba(26,20,7,0.68)';
 
-function useHere(): LatLng | null {
-  const [here, setHere] = useState<LatLng | null>(null);
-  useEffect(() => {
-    let sub: Location.LocationSubscription | null = null;
-    let cancelled = false;
-    (async () => {
-      const perm = await Location.getForegroundPermissionsAsync();
-      if (!perm.granted || cancelled) return;
-      const last = await Location.getLastKnownPositionAsync().catch(() => null);
-      if (last && !cancelled) setHere({ lat: last.coords.latitude, lng: last.coords.longitude });
-      sub = await Location.watchPositionAsync({ accuracy: Location.Accuracy.Balanced, distanceInterval: 50, timeInterval: 15_000 }, (fix) =>
-        setHere({ lat: fix.coords.latitude, lng: fix.coords.longitude }),
-      );
-      if (cancelled) sub.remove();
-    })().catch(() => {});
-    return () => {
-      cancelled = true;
-      sub?.remove();
-    };
-  }, []);
-  return here;
-}
-
 /**
  * Screen Saver: what's left on screen after handing the drive to Waze. Pure
  * black (OLED pixels off) with the BR crest as the centrepiece, breathing in
  * gold inside a soft halo and slow ripples; the time beneath it; and a dock at
  * the bottom with a Clock In / Clock Out capsule tied to the same visit as the
- * store page, plus your chosen apps (Me > Home shortcuts). Everything is centred
+ * store page, plus your chosen apps (Me > Screensaver Apps). Everything is centred
  * on one axis. Voice alerts keep running from the hazard service.
  */
 export default function DriveMode() {
@@ -71,7 +47,6 @@ export default function DriveMode() {
   const landscape = width > height;
   const now = useNow(1000);
   const here = useHere();
-  const [picked, setPicked] = useState<string | null>(params.storeId ?? null);
   const [busy, setBusy] = useState(false);
   const [limitOpen, setLimitOpen] = useState(false);
   const [alertsOn, setAlertsOn] = useState(isHazardWatchRunning());
@@ -81,10 +56,12 @@ export default function DriveMode() {
     return () => clearInterval(id);
   }, []);
 
-  const nearby = useMemo(() => nearestStores(here, myStores.length ? myStores : stores, 6), [here, myStores, stores]);
+  // Only the stores on this person's profile: the picker and the chips offer the same list.
+  const nearby = useMemo(() => nearestStores(here, myStores, 6), [here, myStores]);
+  // The store chosen on the chips or in the picker lives in the route params, so both write to one place.
   // Arriving at a store picks it, unless the person chose one themselves.
   const autoStore = nearby[0]?.distanceM != null && nearby[0].distanceM <= ARRIVED_M ? nearby[0].store.id : null;
-  const storeId = activeVisit?.storeId ?? picked ?? autoStore;
+  const storeId = activeVisit?.storeId ?? (params.storeId || null) ?? autoStore;
   const store = storeId ? stores.find((s) => s.id === storeId) ?? null : null;
   const activeStore = activeVisit ? stores.find((s) => s.id === activeVisit.storeId) ?? null : null;
 
@@ -99,26 +76,38 @@ export default function DriveMode() {
 
   const onClock = async () => {
     if (busy) return;
-    if (state.kind === 'pick') return Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
-    if (state.kind === 'limit') return setLimitOpen(true);
-    if (state.kind === 'locked') {
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
-      return;
+    const tap = clockTapAction(state, myStores.length);
+    switch (tap.action) {
+      case 'no-stores':
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+        Alert.alert(NO_STORES_TITLE, NO_STORES_MESSAGE);
+        return;
+      case 'pick-store':
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+        router.push({ pathname: '/pick-store', params: { selected: storeId ?? '' } });
+        return;
+      case 'limit':
+        setLimitOpen(true);
+        return;
+      case 'locked':
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(() => {});
+        Alert.alert('Clock Out is not ready yet', `It unlocks in ${formatCountdown(tap.remainingMs)}.`);
+        return;
     }
     setBusy(true);
     try {
-      if (state.kind === 'start' && storeId) {
+      if (tap.action === 'start' && storeId) {
         await startVisit(storeId);
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-      } else if (state.kind === 'complete') {
+      } else if (tap.action === 'complete') {
         const { minutes } = await completeVisit();
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-        setPicked(null);
+        router.setParams({ storeId: '' });
         Alert.alert('Clocked out', `${formatDuration(minutes)} on site. Visit saved.`);
       }
     } catch (e) {
       if (isVisitLimitError(e)) setLimitOpen(true);
-      else Alert.alert(state.kind === 'start' ? 'Could not clock in' : 'Could not clock out', e instanceof Error ? e.message : 'Please try again.');
+      else Alert.alert(tap.action === 'start' ? 'Could not clock in' : 'Could not clock out', e instanceof Error ? e.message : 'Please try again.');
     } finally {
       setBusy(false);
     }
@@ -142,6 +131,7 @@ export default function DriveMode() {
   const dateLine = new Date(now).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
   const logoSize = Math.round(landscape ? Math.min(height * 0.5, width * 0.28, 250) : Math.min(width * 0.6, height * 0.33, 300));
   const dockWidth = Math.min(landscape ? width * 0.42 : width - 40, 460);
+  const chipWidth = Math.min(Math.round(dockWidth * 0.6), 220);
 
   const crest = (
     <View style={[styles.crestZone, { transform: [{ translateX: drift.x }, { translateY: drift.y }] }]}>
@@ -158,7 +148,7 @@ export default function DriveMode() {
 
   const dock = (
     <View style={[styles.dock, { width: dockWidth }]}>
-      {!activeVisit && nearby.length > 0 && (
+      {!activeVisit && myStores.length > 0 && (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow} style={{ flexGrow: 0 }}>
           {nearby.map(({ store: s, distanceM }) => {
             const on = s.id === storeId;
@@ -167,23 +157,36 @@ export default function DriveMode() {
                 key={s.id}
                 onPress={() => {
                   Haptics.selectionAsync().catch(() => {});
-                  setPicked(s.id);
+                  router.setParams({ storeId: s.id });
                 }}
                 accessibilityRole="button"
+                accessibilityLabel={s.name}
                 accessibilityState={{ selected: on }}
-                style={[styles.storeChip, on && { borderColor: GOLD, backgroundColor: 'rgba(232,207,148,0.12)' }]}
+                style={[styles.storeChip, { width: chipWidth }, on && { borderColor: GOLD, backgroundColor: 'rgba(232,207,148,0.12)' }]}
               >
-                <Txt variant="strong" align="center" numberOfLines={1} style={{ color: on ? GOLD : INK, maxWidth: 180 }}>
+                {/* The full name: wraps to three lines and shrinks a little before it is ever cut. */}
+                <Txt variant="strong" align="center" numberOfLines={3} adjustsFontSizeToFit minimumFontScale={0.8} style={{ color: on ? GOLD : INK, fontSize: 15, lineHeight: 19 }}>
                   {s.name}
                 </Txt>
                 {distanceM != null && (
                   <Txt variant="caption" align="center" style={{ color: DIM }}>
-                    {distanceM < 1000 ? `${Math.round(distanceM / 10) * 10} m` : `${(distanceM / 1609.344).toFixed(1)} mi`}
+                    {formatDistance(distanceM)}
                   </Txt>
                 )}
               </Pressable>
             );
           })}
+          <Pressable
+            onPress={() => router.push({ pathname: '/pick-store', params: { selected: storeId ?? '' } })}
+            accessibilityRole="button"
+            accessibilityLabel="All my stores"
+            style={[styles.storeChip, styles.allChip]}
+          >
+            <Ionicons name="list" size={18} color={GOLD} />
+            <Txt variant="caption" align="center" style={{ color: GOLD }}>
+              All stores
+            </Txt>
+          </Pressable>
         </ScrollView>
       )}
       <ClockCapsule state={state} busy={busy} onPress={onClock} />
@@ -299,7 +302,7 @@ function ClockCapsule({ state, busy, onPress }: { state: ReturnType<typeof clock
           {label}
         </Txt>
       </View>
-      <Txt variant="caption" align="center" numberOfLines={1} style={{ color: subColor, marginTop: 2 }}>
+      <Txt variant="caption" align="center" numberOfLines={2} style={{ color: subColor, marginTop: 2 }}>
         {state.sub}
       </Txt>
     </View>
@@ -340,7 +343,8 @@ const styles = StyleSheet.create({
   date: { color: GOLD, opacity: 0.82, marginTop: 4, letterSpacing: 3.5 },
   dock: { alignItems: 'center', gap: 16 },
   chipRow: { gap: 8, paddingHorizontal: 12, flexGrow: 1, justifyContent: 'center' },
-  storeChip: { alignItems: 'center', paddingHorizontal: 16, paddingVertical: 10, borderRadius: 16, borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)', backgroundColor: 'rgba(255,255,255,0.03)' },
+  allChip: { width: 84, justifyContent: 'center', gap: 4 },
+  storeChip: { alignItems: 'center', paddingHorizontal: 14, paddingVertical: 10, borderRadius: 16, borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)', backgroundColor: 'rgba(255,255,255,0.03)' },
   capsule: { minHeight: 84, borderRadius: 40, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 24, paddingVertical: 12, overflow: 'hidden' },
   capsuleReady: { borderColor: GOLD_LIGHT, shadowColor: GOLD_DEEP, shadowOpacity: 0.8, shadowRadius: 24, shadowOffset: { width: 0, height: 0 }, elevation: 10 },
   capsuleInner: { alignItems: 'center', justifyContent: 'center' },

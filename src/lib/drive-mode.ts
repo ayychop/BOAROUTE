@@ -33,9 +33,46 @@ export function clockButtonState(params: {
     if (remainingMs > 0) return { kind: 'locked', label: 'Clock Out', sub: `${at} · unlocks in ${formatCountdown(remainingMs)}`, remainingMs };
     return { kind: 'complete', label: 'Clock Out', sub: at };
   }
-  if (!storeId) return { kind: 'pick', label: 'Clock In', sub: 'Choose your store below' };
+  if (!storeId) return { kind: 'pick', label: 'Clock In', sub: 'Tap to choose your store' };
   if (visitsLeft <= 0) return { kind: 'limit', label: 'Clock In', sub: `${storeName ?? 'This store'} · weekly limit reached` };
   return { kind: 'start', label: 'Clock In', sub: storeName ?? 'Your store' };
+}
+
+/** Shown when someone with no stores taps Clock In. */
+export const NO_STORES_TITLE = 'No store assigned';
+export const NO_STORES_MESSAGE = 'Please contact admin to assign a store.';
+
+/** What a tap on the big button does. The button never ignores a tap. */
+export type ClockTap =
+  /** No stores on this profile: tell them to ask an admin. */
+  | { action: 'no-stores' }
+  /** Open the store picker. */
+  | { action: 'pick-store' }
+  | { action: 'limit' }
+  /** Clocked in but still inside the minimum: explain when it unlocks. */
+  | { action: 'locked'; remainingMs: number }
+  | { action: 'start' }
+  | { action: 'complete' };
+
+/** Routes a tap on the button: nothing chosen goes to the picker (or to the "contact admin" message when there is nothing to pick). */
+export function clockTapAction(state: ClockState, storeCount: number): ClockTap {
+  switch (state.kind) {
+    case 'pick':
+      return storeCount > 0 ? { action: 'pick-store' } : { action: 'no-stores' };
+    case 'limit':
+      return { action: 'limit' };
+    case 'locked':
+      return { action: 'locked', remainingMs: state.remainingMs };
+    case 'start':
+      return { action: 'start' };
+    case 'complete':
+      return { action: 'complete' };
+  }
+}
+
+/** "350 m" under a kilometre, otherwise miles ("2.4 mi"). */
+export function formatDistance(metres: number): string {
+  return metres < 1000 ? `${Math.round(metres / 10) * 10} m` : `${(metres / 1609.344).toFixed(1)} mi`;
 }
 
 const R = 6_371_000;
@@ -59,6 +96,34 @@ export function nearestStores<T extends { latitude: number | null; longitude: nu
     .map((store) => ({ store, distanceM: metresBetween(here, { lat: store.latitude!, lng: store.longitude! }) }))
     .sort((a, b) => a.distanceM - b.distanceM)
     .slice(0, limit);
+}
+
+/**
+ * Every store for the picker: the ones whose name or address contain each word typed,
+ * nearest first when the phone's position is known (stores without coordinates last, A to Z),
+ * otherwise A to Z. Unlike nearestStores it never drops a store or cuts the list.
+ */
+export function pickableStores<T extends { name: string; address: string; latitude: number | null; longitude: number | null }>(
+  here: LatLng | null,
+  stores: readonly T[],
+  query = '',
+): { store: T; distanceM: number | null }[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const rows = stores
+    .filter((s) => {
+      const hay = `${s.name} ${s.address}`.toLowerCase();
+      return words.every((w) => hay.includes(w));
+    })
+    .map((store) => ({
+      store,
+      distanceM: here && store.latitude != null && store.longitude != null ? metresBetween(here, { lat: store.latitude, lng: store.longitude }) : null,
+    }));
+  return rows.sort((a, b) => {
+    if (a.distanceM != null && b.distanceM != null) return a.distanceM - b.distanceM;
+    if (a.distanceM != null) return -1;
+    if (b.distanceM != null) return 1;
+    return a.store.name.localeCompare(b.store.name, 'en', { sensitivity: 'base' });
+  });
 }
 
 /**

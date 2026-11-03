@@ -4,6 +4,13 @@ interface BoaRouteDriveModule {
   isAppInstalled(packageName: string): boolean;
   launchApp(packageName: string): boolean;
   launchEmail(): boolean;
+  /**
+   * Every app with a launcher icon, A to Z. Missing in builds made before the Screensaver Apps
+   * picker was added: check before calling.
+   */
+  getInstalledApps?(): Promise<{ packageName: string; label: string }[]>;
+  /** One app's launcher icon as a base64 PNG (no data: prefix), or null. Missing in older builds. */
+  getAppIcon?(packageName: string, sizePx: number): Promise<string | null>;
   launchWaze(lat: number, lng: number): boolean;
   /** Plays a local file as navigation guidance, ducking other audio. Resolves false if replaced or interrupted. */
   playVoiceNote(uri: string, volume: number): Promise<boolean>;

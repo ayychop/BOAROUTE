@@ -1,4 +1,4 @@
-import { ARRIVED_M, burnInOffset, clockButtonState, metresBetween, nearestStores } from '../src/lib/drive-mode';
+import { ARRIVED_M, NO_STORES_MESSAGE, NO_STORES_TITLE, burnInOffset, clockButtonState, clockTapAction, formatDistance, metresBetween, nearestStores, pickableStores } from '../src/lib/drive-mode';
 import { MIN_VISIT_MS } from '../src/lib/visit-timer';
 
 const startedAt = new Date(2026, 9, 29, 10, 0).toISOString();
@@ -38,6 +38,72 @@ describe('screen saver clock button', () => {
   it('stays on the active visit even when a different store is picked or the limit is hit', () => {
     const s = clockButtonState({ ...base, activeVisit: { storeId: 's2', startedAt }, activeStoreName: 'Boots', storeId: 's1', visitsLeft: 0, now: t0 + 30 * 60_000 });
     expect(s).toMatchObject({ kind: 'complete', sub: 'Boots' });
+  });
+});
+
+describe('what a tap on the clock button does', () => {
+  const pick = clockButtonState({ ...base, activeVisit: null, storeId: null, storeName: null });
+
+  it('opens the store picker when stores are assigned', () => {
+    expect(clockTapAction(pick, 3)).toEqual({ action: 'pick-store' });
+    expect(clockTapAction(pick, 1)).toEqual({ action: 'pick-store' });
+  });
+
+  it('tells someone with no stores to contact admin, and never opens an empty picker', () => {
+    expect(clockTapAction(pick, 0)).toEqual({ action: 'no-stores' });
+    expect(NO_STORES_MESSAGE).toBe('Please contact admin to assign a store.');
+    expect(NO_STORES_TITLE).toBeTruthy();
+  });
+
+  it('answers every state with an action (a tap is never ignored)', () => {
+    const visit = { storeId: 's1', startedAt };
+    expect(clockTapAction(clockButtonState({ ...base, activeVisit: null }), 2)).toEqual({ action: 'start' });
+    expect(clockTapAction(clockButtonState({ ...base, activeVisit: null, visitsLeft: 0 }), 2)).toEqual({ action: 'limit' });
+    expect(clockTapAction(clockButtonState({ ...base, activeVisit: visit, now: t0 + 10 * 60_000 }), 2)).toEqual({ action: 'locked', remainingMs: MIN_VISIT_MS - 10 * 60_000 });
+    expect(clockTapAction(clockButtonState({ ...base, activeVisit: visit, now: t0 + 30 * 60_000 }), 2)).toEqual({ action: 'complete' });
+  });
+
+  it('invites the tap on the button itself', () => {
+    expect(pick.sub).toBe('Tap to choose your store');
+  });
+});
+
+describe('store picker list', () => {
+  const stores = [
+    { id: 'far', name: 'Carphone Warehouse High Wycombe Eden Shopping Centre', address: 'Eden, High Wycombe', latitude: 51.63, longitude: -0.75 },
+    { id: 'none', name: 'Argos Marlow', address: 'High Street, Marlow', latitude: null, longitude: null },
+    { id: 'near', name: 'Currys Reading', address: 'Reading', latitude: 51.4545, longitude: -0.9785 },
+    { id: 'also-none', name: 'Boots Aylesbury', address: 'Aylesbury', latitude: null, longitude: null },
+  ];
+  const here = { lat: 51.455, lng: -0.978 };
+
+  it('lists every store, nearest first, then those without a position A to Z', () => {
+    expect(pickableStores(here, stores).map((r) => r.store.id)).toEqual(['near', 'far', 'none', 'also-none']);
+  });
+
+  it('lists A to Z when the position is unknown, and keeps stores without coordinates', () => {
+    const out = pickableStores(null, stores);
+    expect(out.map((r) => r.store.name)).toEqual(['Argos Marlow', 'Boots Aylesbury', 'Carphone Warehouse High Wycombe Eden Shopping Centre', 'Currys Reading']);
+    expect(out.every((r) => r.distanceM === null)).toBe(true);
+  });
+
+  it('searches name and address, every word', () => {
+    expect(pickableStores(here, stores, 'wycombe').map((r) => r.store.id)).toEqual(['far']);
+    expect(pickableStores(here, stores, 'high street').map((r) => r.store.id)).toEqual(['none']);
+    expect(pickableStores(here, stores, 'HIGH wycombe eden').map((r) => r.store.id)).toEqual(['far']);
+    expect(pickableStores(here, stores, 'nothing')).toEqual([]);
+  });
+
+  it('does not cut the list', () => {
+    const many = Array.from({ length: 40 }, (_, i) => ({ id: String(i), name: `Store ${i}`, address: '', latitude: 51 + i / 100, longitude: 0 }));
+    expect(pickableStores(here, many)).toHaveLength(40);
+  });
+
+  it('writes distances for people', () => {
+    expect(formatDistance(0)).toBe('0 m');
+    expect(formatDistance(347)).toBe('350 m');
+    expect(formatDistance(1609.344)).toBe('1.0 mi');
+    expect(formatDistance(3862)).toBe('2.4 mi');
   });
 });
 

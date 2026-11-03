@@ -114,7 +114,8 @@ function RootNavigator() {
           <Stack.Screen name="personalise" options={{ animation: PUSH }} />
           <Stack.Screen name="drive-mode" options={{ animation: 'fade', presentation: 'fullScreenModal', gestureEnabled: false, contentStyle: { backgroundColor: '#000' } }} />
           <Stack.Screen name="voice-settings" options={{ animation: PUSH }} />
-          <Stack.Screen name="app-shortcuts" options={{ animation: PUSH }} />
+          <Stack.Screen name="screensaver-apps" options={{ animation: PUSH }} />
+          <Stack.Screen name="pick-store" options={{ presentation: 'modal', animation: 'slide_from_bottom', contentStyle: { backgroundColor: '#000' } }} />
           <Stack.Screen name="promotions" options={{ animation: PUSH }} />
           <Stack.Screen name="promotion-edit" options={{ presentation: 'modal', animation: 'slide_from_bottom' }} />
           <Stack.Screen name="games/index" options={{ animation: 'fade', contentStyle: { backgroundColor: '#000' } }} />

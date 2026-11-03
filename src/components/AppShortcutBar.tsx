@@ -1,9 +1,9 @@
-import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { AppIcon } from '@/components/AppIcon';
 import { Txt } from '@/components/Txt';
 import { useShortcutSelection } from '@/hooks/useShortcutSelection';
-import { selectedShortcuts, type ShortcutApp } from '@/lib/app-shortcuts';
+import { MAX_SHORTCUTS, type ShortcutApp } from '@/lib/app-shortcuts';
 import type { LatLng } from '@/lib/types';
 import { openShortcut } from '@/services/app-shortcuts';
 import { useTheme } from '@/theme/ThemeProvider';
@@ -35,9 +35,9 @@ function Tile({ app, dark, size, wazeTo }: { app: ShortcutApp; dark: boolean; si
           backgroundColor: dark ? 'rgba(255,255,255,0.04)' : palette.surface,
         }}
       >
-        <Ionicons name={app.icon} size={size * 0.46} color={app.color} />
+        <AppIcon app={app} size={Math.round(size * (app.custom ? 0.6 : 0.46))} />
       </View>
-      <Txt variant="caption" align="center" numberOfLines={1} maxFontSizeMultiplier={1.15} style={{ color: dark ? DARK_INK : palette.textDim, fontSize: 12, lineHeight: 16, width: size + 16 }}>
+      <Txt variant="caption" align="center" numberOfLines={2} maxFontSizeMultiplier={1.15} style={{ color: dark ? DARK_INK : palette.textDim, fontSize: 12, lineHeight: 15, width: size + 16 }}>
         {app.label}
       </Txt>
     </Pressable>
@@ -45,13 +45,12 @@ function Tile({ app, dark, size, wazeTo }: { app: ShortcutApp; dark: boolean; si
 }
 
 /**
- * The apps chosen in Me > Home shortcuts, as one-tap launchers. `dark` is for the
+ * The apps chosen in Me > Screensaver Apps, as one-tap launchers. `dark` is for the
  * Screen Saver (always black); `max` limits how many fit; `centered` centres a short row.
  * Renders nothing when no app is selected.
  */
 export function AppShortcutBar({ dark = false, max, centered = false, size = 54, wazeTo }: { dark?: boolean; max?: number; centered?: boolean; size?: number; wazeTo?: LatLng }) {
-  const selected = useShortcutSelection();
-  const apps = selectedShortcuts(selected).slice(0, max ?? selected.length);
+  const apps = useShortcutSelection().slice(0, max ?? MAX_SHORTCUTS);
   if (apps.length === 0) return null;
   return (
     <ScrollView

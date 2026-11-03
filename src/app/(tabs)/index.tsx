@@ -163,7 +163,7 @@ export default function Hub() {
     </View>
   );
 
-  // Other apps, one tap away for the moment you pull over (chosen in Me > Home shortcuts).
+  // Other apps, one tap away for the moment you pull over (chosen in Me > Screensaver Apps).
   const quickApps =
     shortcutCount > 0 ? (
       <GlassCard animateIn={false} style={{ marginBottom: 14, paddingVertical: 14 }}>
@@ -171,7 +171,7 @@ export default function Hub() {
           <Txt variant="label" tone="dim">
             Quick apps
           </Txt>
-          <Pressable onPress={() => router.push('/app-shortcuts')} hitSlop={8} accessibilityRole="link" accessibilityLabel="Choose your quick apps">
+          <Pressable onPress={() => router.push('/screensaver-apps')} hitSlop={8} accessibilityRole="link" accessibilityLabel="Choose your quick apps">
             <Txt variant="label" tone="primary">
               Edit
             </Txt>
