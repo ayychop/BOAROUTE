@@ -64,7 +64,8 @@ npx supabase functions deploy place-search
   with the same server-side `GOOGLE_MAPS_API_KEY`. In Google Cloud Console enable
   **Places API (New)** on that key's project (and Routes/Directions for `route-options`).
   Until it is deployed the app quietly falls back to OpenStreetMap search, which is
-  coarser. Full postcodes never call it (they use postcodes.io, free).
+  coarser. Full postcodes never call it (they use postcodes.io, free). Its `index.ts` has
+  no imports, so you can also paste it straight into the Supabase Dashboard editor.
 - If the live route function fails for any reason (missing secret, quota, API not
   enabled), the app now draws a real road route from the public OSRM server with
   turn-by-turn steps and no traffic, and says so on screen. That server is for light use

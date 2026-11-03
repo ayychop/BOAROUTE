@@ -130,6 +130,28 @@ describe('journey memory and landmark search', () => {
     expect(screen).toContain('clearTimeout(timer)');
   });
 
+  it('place-search is self-contained so the Supabase Dashboard editor can deploy it', () => {
+    const fn = read('supabase/functions/place-search/index.ts');
+    // No import statements of any kind (the dashboard cannot resolve ../_shared/*).
+    expect(fn).not.toMatch(/^\s*import\s/m);
+    expect(fn).not.toMatch(/from\s+['"]/);
+    expect(fn).not.toMatch(/['"][^'"\n]*_shared[^'"\n]*['"]/);
+    expect(fn).not.toMatch(/\bimport\(|\brequire\(/);
+    expect(fn).toContain('Deno.serve(');
+  });
+
+  it('the inlined place helpers stay identical to _shared/places.ts (the copy the app and tests use)', () => {
+    const fn = read('supabase/functions/place-search/index.ts');
+    const shared = read('supabase/functions/_shared/places.ts');
+    const body = (s: string) => s.replace(/^export /gm, '').trim();
+    const sharedBody = body(shared.slice(shared.indexOf('/** One place')));
+    const start = fn.indexOf('/** One place');
+    const end = fn.indexOf('// ---------------------------------------------------------------------------\n// Handler');
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    expect(body(fn.slice(start, end))).toBe(sharedBody);
+  });
+
   it('keeps the Google key on the server', () => {
     const fn = read('supabase/functions/place-search/index.ts');
     expect(fn).toContain("Deno.env.get('GOOGLE_MAPS_API_KEY')");
