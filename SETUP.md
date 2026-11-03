@@ -56,7 +56,20 @@ npx supabase link --project-ref <project-ref>
 npx supabase secrets set GOOGLE_MAPS_API_KEY=<directions key> ANTHROPIC_API_KEY=<anthropic key>
 npx supabase functions deploy route-options
 npx supabase functions deploy ai-writer
+npx supabase functions deploy place-search
 ```
+
+- `place-search` powers the "Where to?" box: landmarks and businesses ("Wembley Stadium",
+  "Kilburn Station"), not just postcodes. It uses Google Places API (New) `searchText`
+  with the same server-side `GOOGLE_MAPS_API_KEY`. In Google Cloud Console enable
+  **Places API (New)** on that key's project (and Routes/Directions for `route-options`).
+  Until it is deployed the app quietly falls back to OpenStreetMap search, which is
+  coarser. Full postcodes never call it (they use postcodes.io, free).
+- If the live route function fails for any reason (missing secret, quota, API not
+  enabled), the app now draws a real road route from the public OSRM server with
+  turn-by-turn steps and no traffic, and says so on screen. That server is for light use
+  only; fix the secret rather than relying on it. Check `npx supabase functions logs
+  route-options` if the navigator banner says the live route is unavailable.
 
 - `route-options` calls the Google Directions API with `departure_time=now` and
   `traffic_model=best_guess` for live traffic, plus turn-by-turn steps for the in-app

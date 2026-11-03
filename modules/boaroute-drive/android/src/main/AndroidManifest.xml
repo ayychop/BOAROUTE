@@ -1,8 +1,21 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-  <!-- Android 11+ only lets the app see and open these apps when they are declared. -->
+  <!--
+    Android 11+ only lets the app see and open these apps when they are declared.
+    Keep this list in step with SHORTCUT_APPS in src/lib/app-shortcuts.ts (a test checks it).
+  -->
   <queries>
     <package android:name="com.waze" />
+    <package android:name="com.google.android.apps.maps" />
     <package android:name="com.spotify.music" />
+    <package android:name="com.google.android.gm" />
+    <package android:name="com.microsoft.office.outlook" />
+    <package android:name="com.microsoft.teams" />
+    <package android:name="com.whatsapp" />
+    <package android:name="com.Slack" />
+    <package android:name="com.google.android.calendar" />
+    <package android:name="com.google.android.apps.youtube.music" />
+    <package android:name="com.google.android.youtube" />
+    <package android:name="com.android.chrome" />
     <intent>
       <action android:name="android.intent.action.MAIN" />
       <category android:name="android.intent.category.APP_EMAIL" />

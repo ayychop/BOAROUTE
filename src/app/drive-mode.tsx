@@ -3,11 +3,14 @@ import * as Haptics from 'expo-haptics';
 import { useKeepAwake } from 'expo-keep-awake';
 import * as Location from 'expo-location';
 import { router, useLocalSearchParams } from 'expo-router';
+import { LinearGradient } from 'expo-linear-gradient';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useMemo, useState } from 'react';
 import { Alert, Linking, Pressable, ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
-import Animated, { Easing, FadeIn, cancelAnimation, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withSpring, withTiming } from 'react-native-reanimated';
+import Animated, { Easing, FadeIn, cancelAnimation, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withSpring, withTiming, type SharedValue } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import Svg, { Circle, Defs, RadialGradient, Stop } from 'react-native-svg';
+import { AppShortcutBar } from '@/components/AppShortcutBar';
 import { BRLogo } from '@/components/BRLogo';
 import { Txt } from '@/components/Txt';
 import { VisitLimitModal } from '@/components/VisitLimitModal';
@@ -17,13 +20,16 @@ import type { LatLng } from '@/lib/types';
 import { isVisitLimitError } from '@/lib/visit-limits';
 import { formatDuration } from '@/lib/visit-timer';
 import { useData } from '@/providers/DataProvider';
-import { openEmail, openSpotify, openWaze } from '@/services/drive';
 import { hasBackgroundAlertsPermission, isHazardWatchRunning, startHazardWatch } from '@/services/hazard-watch';
 
 const GOLD = '#E8CF94';
 const GOLD_DEEP = '#CDA960';
+const GOLD_LIGHT = '#F3DFA8';
 const INK = 'rgba(245,240,230,0.92)';
 const DIM = 'rgba(245,240,230,0.55)';
+/** Text on the solid gold Clock button. */
+const ON_GOLD = '#1A1407';
+const ON_GOLD_DIM = 'rgba(26,20,7,0.68)';
 
 function useHere(): LatLng | null {
   const [here, setHere] = useState<LatLng | null>(null);
@@ -50,9 +56,11 @@ function useHere(): LatLng | null {
 
 /**
  * Screen Saver: what's left on screen after handing the drive to Waze. Pure
- * black (OLED pixels off), the BR crest breathing in gold, a huge Clock In /
- * Clock Out tied to the same visit as the store page, and one-tap Spotify,
- * Waze and Email. Voice alerts keep running from the hazard service.
+ * black (OLED pixels off) with the BR crest as the centrepiece, breathing in
+ * gold inside a soft halo and slow ripples; the time beneath it; and a dock at
+ * the bottom with a Clock In / Clock Out capsule tied to the same visit as the
+ * store page, plus your chosen apps (Me > Home shortcuts). Everything is centred
+ * on one axis. Voice alerts keep running from the hazard service.
  */
 export default function DriveMode() {
   useKeepAwake('drive-mode');
@@ -131,27 +139,27 @@ export default function DriveMode() {
   const minute = Math.floor(now / 60_000);
   const drift = burnInOffset(minute);
   const clock = new Date(now).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
-  const logoSize = Math.min(landscape ? height * 0.34 : width * 0.42, 220);
-  const buttonSize = Math.min(landscape ? height * 0.52 : width * 0.68, 300);
+  const dateLine = new Date(now).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
+  const logoSize = Math.round(landscape ? Math.min(height * 0.5, width * 0.28, 250) : Math.min(width * 0.6, height * 0.33, 300));
+  const dockWidth = Math.min(landscape ? width * 0.42 : width - 40, 460);
 
   const crest = (
-    <View style={{ alignItems: 'center', transform: [{ translateX: drift.x }, { translateY: drift.y }] }}>
-      <GlowHalo size={logoSize} />
-      <BRLogo size={logoSize} animated glow />
-      <Txt style={styles.clock} accessibilityRole="header">
+    <View style={[styles.crestZone, { transform: [{ translateX: drift.x }, { translateY: drift.y }] }]}>
+      <Crest size={logoSize} />
+      <LinearGradient colors={['rgba(232,207,148,0)', 'rgba(232,207,148,0.75)', 'rgba(232,207,148,0)']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={styles.divider} />
+      <Txt style={styles.clock} align="center" accessibilityRole="header">
         {clock}
       </Txt>
-      <Txt variant="label" style={{ color: DIM, marginTop: 2 }}>
-        BOA ROUTE · Drive mode
+      <Txt variant="label" align="center" style={styles.date}>
+        {dateLine}
       </Txt>
     </View>
   );
 
-  const controls = (
-    <View style={{ alignItems: 'center', gap: 18, flexShrink: 1 }}>
-      <ClockButton size={buttonSize} state={state} busy={busy} onPress={onClock} />
+  const dock = (
+    <View style={[styles.dock, { width: dockWidth }]}>
       {!activeVisit && nearby.length > 0 && (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingHorizontal: 12 }} style={{ maxWidth: Math.max(width * (landscape ? 0.5 : 1) - 24, 200), flexGrow: 0 }}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow} style={{ flexGrow: 0 }}>
           {nearby.map(({ store: s, distanceM }) => {
             const on = s.id === storeId;
             return (
@@ -165,11 +173,11 @@ export default function DriveMode() {
                 accessibilityState={{ selected: on }}
                 style={[styles.storeChip, on && { borderColor: GOLD, backgroundColor: 'rgba(232,207,148,0.12)' }]}
               >
-                <Txt variant="strong" numberOfLines={1} style={{ color: on ? GOLD : INK, maxWidth: 180 }}>
+                <Txt variant="strong" align="center" numberOfLines={1} style={{ color: on ? GOLD : INK, maxWidth: 180 }}>
                   {s.name}
                 </Txt>
                 {distanceM != null && (
-                  <Txt variant="caption" style={{ color: DIM }}>
+                  <Txt variant="caption" align="center" style={{ color: DIM }}>
                     {distanceM < 1000 ? `${Math.round(distanceM / 10) * 10} m` : `${(distanceM / 1609.344).toFixed(1)} mi`}
                   </Txt>
                 )}
@@ -178,16 +186,13 @@ export default function DriveMode() {
           })}
         </ScrollView>
       )}
-      <View style={styles.shortcuts}>
-        <Shortcut icon="musical-notes" label="Spotify" color="#1DB954" onPress={openSpotify} />
-        <Shortcut icon="navigate" label="Waze" color="#33CCFF" onPress={() => openWaze(store?.latitude != null && store.longitude != null ? { lat: store.latitude, lng: store.longitude } : undefined)} />
-        <Shortcut icon="mail" label="Email" color={GOLD} onPress={openEmail} />
-      </View>
+      <ClockCapsule state={state} busy={busy} onPress={onClock} />
+      <AppShortcutBar dark centered max={4} size={landscape ? 48 : 54} wazeTo={store?.latitude != null && store.longitude != null ? { lat: store.latitude, lng: store.longitude } : undefined} />
     </View>
   );
 
   return (
-    <View style={[styles.root, { paddingTop: insets.top + 8, paddingBottom: insets.bottom + 12, paddingLeft: insets.left + 12, paddingRight: insets.right + 12 }]}>
+    <View style={[styles.root, { paddingTop: insets.top + 8, paddingBottom: insets.bottom + 14, paddingLeft: insets.left + 12, paddingRight: insets.right + 12 }]}>
       <StatusBar style="light" hidden />
       <View style={styles.topBar}>
         <Pressable onPress={() => router.back()} hitSlop={12} accessibilityRole="button" accessibilityLabel="Leave drive mode" style={styles.exit}>
@@ -209,95 +214,114 @@ export default function DriveMode() {
           </Pressable>
         )}
       </View>
-      <View style={[styles.body, landscape && { flexDirection: 'row', justifyContent: 'space-around' }]}>
-        {crest}
-        {controls}
+      <View style={[styles.body, landscape && { flexDirection: 'row' }]}>
+        <View style={styles.bodyCell}>{crest}</View>
+        <View style={[styles.bodyCell, landscape ? { justifyContent: 'center' } : { flex: 0, justifyContent: 'flex-end' }]}>{dock}</View>
       </View>
       <VisitLimitModal open={limitOpen} onClose={() => setLimitOpen(false)} footnote="Your visits here unlock again on Monday." />
     </View>
   );
 }
 
-function GlowHalo({ size }: { size: number }) {
+/** One ripple: grows from behind the crest and fades. `clock` runs 0 to 1 forever; `offset` staggers the rings evenly. */
+function Ripple({ clock, offset, size }: { clock: SharedValue<number>; offset: number; size: number }) {
+  const style = useAnimatedStyle(() => {
+    const p = (clock.get() + offset) % 1;
+    return { opacity: (1 - p) ** 1.8 * 0.42, transform: [{ scale: 0.85 + p * 0.95 }] };
+  });
+  return <Animated.View pointerEvents="none" style={[{ position: 'absolute', width: size, height: size, borderRadius: size / 2, borderWidth: 1.5, borderColor: GOLD_DEEP }, style]} />;
+}
+
+/**
+ * The centrepiece: the BR crest breathing inside a soft radial gold halo, with
+ * slow ripples spreading out behind it. Smooth by design (sine easing, one shared
+ * clock for the ripples). With Reduce Motion it is perfectly still.
+ */
+function Crest({ size }: { size: number }) {
   const reduced = useReducedMotion();
-  const t = useSharedValue(0);
+  const breath = useSharedValue(0);
+  const clock = useSharedValue(0);
   useEffect(() => {
     if (reduced) return;
-    t.set(withRepeat(withTiming(1, { duration: 2800, easing: Easing.inOut(Easing.sin) }), -1, true));
-    return () => cancelAnimation(t);
-  }, [reduced, t]);
-  const halo = useAnimatedStyle(() => ({ opacity: 0.18 + t.get() * 0.32, transform: [{ scale: 1.05 + t.get() * 0.12 }] }));
-  const d = size * 1.25;
+    breath.set(withRepeat(withTiming(1, { duration: 3200, easing: Easing.inOut(Easing.sin) }), -1, true));
+    clock.set(withRepeat(withTiming(1, { duration: 7200, easing: Easing.linear }), -1, false));
+    return () => {
+      cancelAnimation(breath);
+      cancelAnimation(clock);
+    };
+  }, [reduced, breath, clock]);
+
+  const logo = useAnimatedStyle(() => ({ transform: [{ scale: 1 + breath.get() * 0.04 }] }));
+  const halo = useAnimatedStyle(() => ({ opacity: 0.55 + breath.get() * 0.45, transform: [{ scale: 1 + breath.get() * 0.07 }] }));
+  const haloSize = size * 2.1;
+  const box = Math.round(size * 1.2);
+
   return (
-    <Animated.View
-      pointerEvents="none"
-      style={[
-        { position: 'absolute', top: -size * 0.1, width: d, height: d, borderRadius: d / 2, backgroundColor: 'rgba(205,169,96,0.22)', shadowColor: GOLD_DEEP, shadowOpacity: 1, shadowRadius: 40, shadowOffset: { width: 0, height: 0 } },
-        halo,
-      ]}
-    />
+    <View style={{ width: box * 1.6, height: box, alignItems: 'center', justifyContent: 'center' }}>
+      <Animated.View pointerEvents="none" style={[{ position: 'absolute', width: haloSize, height: haloSize }, halo]}>
+        <Svg width={haloSize} height={haloSize}>
+          <Defs>
+            <RadialGradient id="crestHalo" cx="50%" cy="50%" r="50%">
+              <Stop offset="0" stopColor={GOLD_DEEP} stopOpacity="0.34" />
+              <Stop offset="0.45" stopColor={GOLD_DEEP} stopOpacity="0.12" />
+              <Stop offset="1" stopColor={GOLD_DEEP} stopOpacity="0" />
+            </RadialGradient>
+          </Defs>
+          <Circle cx={haloSize / 2} cy={haloSize / 2} r={haloSize / 2} fill="url(#crestHalo)" />
+        </Svg>
+      </Animated.View>
+      {!reduced && [0, 1 / 3, 2 / 3].map((offset) => <Ripple key={offset} clock={clock} offset={offset} size={size * 0.95} />)}
+      <Animated.View style={logo}>
+        <BRLogo size={size} animated glow />
+      </Animated.View>
+    </View>
   );
 }
 
-function ClockButton({ size, state, busy, onPress }: { size: number; state: ReturnType<typeof clockButtonState>; busy: boolean; onPress: () => void }) {
+/**
+ * Clock In / Clock Out as a wide gold capsule: label over detail, both centred.
+ * Solid gold when it will act; a quiet gold outline while locked or waiting; red when the weekly limit is used up.
+ */
+function ClockCapsule({ state, busy, onPress }: { state: ReturnType<typeof clockButtonState>; busy: boolean; onPress: () => void }) {
   const scale = useSharedValue(1);
   const press = useAnimatedStyle(() => ({ transform: [{ scale: scale.get() }] }));
   const out = state.kind === 'locked' || state.kind === 'complete';
   const ready = state.kind === 'start' || state.kind === 'complete';
-  const ring = state.kind === 'limit' ? '#E5363B' : ready ? GOLD : 'rgba(232,207,148,0.35)';
+  const limit = state.kind === 'limit';
+  const label = busy ? 'Please wait' : state.label;
+  const labelColor = ready ? ON_GOLD : limit ? '#FF8A80' : INK;
+  const subColor = ready ? ON_GOLD_DIM : DIM;
+  const content = (
+    <View style={styles.capsuleInner}>
+      <View style={styles.capsuleTitleRow}>
+        <Ionicons name={out ? 'log-out-outline' : 'log-in-outline'} size={26} color={labelColor} />
+        <Txt align="center" style={[styles.capsuleLabel, { color: labelColor }]}>
+          {label}
+        </Txt>
+      </View>
+      <Txt variant="caption" align="center" numberOfLines={1} style={{ color: subColor, marginTop: 2 }}>
+        {state.sub}
+      </Txt>
+    </View>
+  );
   return (
-    <Animated.View entering={FadeIn.duration(400)} style={press}>
+    <Animated.View entering={FadeIn.duration(400)} style={[{ width: '100%' }, press]}>
       <Pressable
         onPress={onPress}
-        onPressIn={() => scale.set(withSpring(0.95, { damping: 16, stiffness: 320 }))}
+        onPressIn={() => scale.set(withSpring(0.97, { damping: 16, stiffness: 320 }))}
         onPressOut={() => scale.set(withSpring(1, { damping: 12, stiffness: 260 }))}
         disabled={busy}
         accessibilityRole="button"
         accessibilityLabel={`${state.label}. ${state.sub}`}
         accessibilityState={{ disabled: busy || state.kind === 'locked' || state.kind === 'pick', busy }}
-        style={{
-          width: size,
-          height: size,
-          borderRadius: size / 2,
-          borderWidth: 3,
-          borderColor: ring,
-          backgroundColor: ready ? 'rgba(232,207,148,0.10)' : 'rgba(255,255,255,0.03)',
-          alignItems: 'center',
-          justifyContent: 'center',
-          padding: 20,
-          shadowColor: ring,
-          shadowOpacity: ready ? 0.9 : 0.3,
-          shadowRadius: 30,
-          shadowOffset: { width: 0, height: 0 },
-          elevation: ready ? 12 : 0,
-        }}
+        style={[styles.capsule, ready ? styles.capsuleReady : { borderColor: limit ? 'rgba(229,54,59,0.7)' : 'rgba(232,207,148,0.38)', backgroundColor: 'rgba(255,255,255,0.03)' }]}
       >
-        <Ionicons name={out ? 'log-out-outline' : 'log-in-outline'} size={size * 0.2} color={ring} />
-        <Txt style={{ color: ready ? GOLD : INK, fontSize: size * 0.13, lineHeight: size * 0.16, fontWeight: '800', letterSpacing: 1 }}>{busy ? '…' : state.label}</Txt>
-        <Txt variant="caption" align="center" numberOfLines={2} style={{ color: DIM, marginTop: 4 }}>
-          {state.sub}
-        </Txt>
+        {ready ? (
+          <LinearGradient colors={[GOLD_LIGHT, GOLD, GOLD_DEEP]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={[StyleSheet.absoluteFill, { borderRadius: 40 }]} />
+        ) : null}
+        {content}
       </Pressable>
     </Animated.View>
-  );
-}
-
-function Shortcut({ icon, label, color, onPress }: { icon: keyof typeof Ionicons.glyphMap; label: string; color: string; onPress: () => void }) {
-  return (
-    <Pressable
-      onPress={() => {
-        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-        onPress();
-      }}
-      accessibilityRole="button"
-      accessibilityLabel={`Open ${label}`}
-      style={({ pressed }) => [styles.shortcut, pressed && { backgroundColor: 'rgba(255,255,255,0.08)' }]}
-    >
-      <Ionicons name={icon} size={30} color={color} />
-      <Txt variant="caption" style={{ color: INK, marginTop: 6 }}>
-        {label}
-      </Txt>
-    </Pressable>
   );
 }
 
@@ -307,9 +331,19 @@ const styles = StyleSheet.create({
   exit: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: 'rgba(255,255,255,0.08)' },
   alertPill: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999, borderWidth: 1, borderColor: 'rgba(255,255,255,0.08)', flexShrink: 1 },
   dot: { width: 8, height: 8, borderRadius: 4 },
-  body: { flex: 1, alignItems: 'center', justifyContent: 'space-evenly' },
-  clock: { color: INK, fontSize: 44, lineHeight: 52, fontWeight: '200', marginTop: 12, fontVariant: ['tabular-nums'] },
-  storeChip: { paddingHorizontal: 14, paddingVertical: 10, borderRadius: 14, borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)', backgroundColor: 'rgba(255,255,255,0.03)' },
-  shortcuts: { flexDirection: 'row', gap: 14 },
-  shortcut: { width: 92, height: 84, borderRadius: 18, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)', backgroundColor: 'rgba(255,255,255,0.04)' },
+  // Two cells on one centre line: the crest takes the free space, the dock sits at the bottom (or beside it in landscape).
+  body: { flex: 1, alignItems: 'stretch' },
+  bodyCell: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  crestZone: { alignItems: 'center', justifyContent: 'center' },
+  divider: { width: 150, height: 1, marginTop: 6, marginBottom: 14 },
+  clock: { color: INK, fontFamily: 'Manrope_300Light', fontSize: 58, lineHeight: 66, letterSpacing: 2, fontVariant: ['tabular-nums'] },
+  date: { color: GOLD, opacity: 0.82, marginTop: 4, letterSpacing: 3.5 },
+  dock: { alignItems: 'center', gap: 16 },
+  chipRow: { gap: 8, paddingHorizontal: 12, flexGrow: 1, justifyContent: 'center' },
+  storeChip: { alignItems: 'center', paddingHorizontal: 16, paddingVertical: 10, borderRadius: 16, borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)', backgroundColor: 'rgba(255,255,255,0.03)' },
+  capsule: { minHeight: 84, borderRadius: 40, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 24, paddingVertical: 12, overflow: 'hidden' },
+  capsuleReady: { borderColor: GOLD_LIGHT, shadowColor: GOLD_DEEP, shadowOpacity: 0.8, shadowRadius: 24, shadowOffset: { width: 0, height: 0 }, elevation: 10 },
+  capsuleInner: { alignItems: 'center', justifyContent: 'center' },
+  capsuleTitleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10 },
+  capsuleLabel: { fontFamily: 'Manrope_700Bold', fontSize: 22, lineHeight: 28, letterSpacing: 2, textTransform: 'uppercase' },
 });

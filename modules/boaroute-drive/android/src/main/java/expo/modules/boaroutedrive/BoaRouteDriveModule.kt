@@ -12,6 +12,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.exception.Exceptions
 import expo.modules.kotlin.functions.Queues
@@ -22,6 +23,10 @@ private const val WAZE = "com.waze"
 
 /** Pause between taking audio focus and the first sound, so other apps finish lowering their volume. */
 private const val DUCK_LEAD_MS = 150L
+
+/** How often to check whether another app is still speaking, and the longest we ever wait for it. */
+private const val QUIET_POLL_MS = 150L
+private const val MAX_QUIET_WAIT_MS = 4000
 
 /**
  * Driving helpers for BOAROUTE:
@@ -36,6 +41,13 @@ class BoaRouteDriveModule : Module() {
   private var pending: Promise? = null
   private var focusRequest: AudioFocusRequest? = null
   private val mainHandler = Handler(Looper.getMainLooper())
+  // Its own handler: release() clears mainHandler, which must never strand a waiting caller.
+  private val quietHandler = Handler(Looper.getMainLooper())
+
+  // The files of the note being played, in order (the chime, then the voice note).
+  private var queued: List<String> = emptyList()
+  private var queuedIndex = 0
+  private var queuedLevel = 1f
 
   // Separate focus request for spoken (text-to-speech) alerts: duck only, no player of our own.
   private var duckRequest: AudioFocusRequest? = null
@@ -79,40 +91,32 @@ class BoaRouteDriveModule : Module() {
 
     // Resolves true when the note finished, false when it was replaced or interrupted.
     AsyncFunction("playVoiceNote") { uri: String, volume: Double, promise: Promise ->
-      finish(false)
-      val attrs = navigationAttributes()
-      // A phone call refuses focus and must not be talked over. Anything else: a hazard
-      // warning matters more than another app's volume, so it plays even if focus is refused.
-      if (!requestFocus(attrs) && inCall()) {
-        promise.resolve(false)
-        return@AsyncFunction
-      }
-      val level = volume.coerceIn(0.0, 1.0).toFloat()
-      val mp = MediaPlayer()
-      player = mp
-      pending = promise
-      try {
-        mp.setAudioAttributes(attrs)
-        setSource(mp, uri)
-        mp.setVolume(level, level)
-        mp.setOnPreparedListener { prepared ->
-          // Short lead-in so Waze, Maps and Spotify have already dipped when the note begins.
-          mainHandler.postDelayed({
-            if (player === prepared) prepared.start()
-          }, DUCK_LEAD_MS)
-        }
-        mp.setOnCompletionListener { if (player === it) finish(true) }
-        mp.setOnErrorListener { p, what, extra ->
-          if (player === p) fail("E_VOICE_NOTE", "Playback failed ($what/$extra)")
-          true
-        }
-        mp.prepareAsync()
-      } catch (e: Exception) {
-        fail("E_VOICE_NOTE", e.message ?: "Could not play the voice note")
-      }
+      playSequence(listOf(uri), volume, promise)
+    }.runOnQueue(Queues.MAIN)
+
+    // Plays several files back to back inside ONE audio focus session (the chime, then the
+    // voice note), so Waze and Spotify stay ducked throughout instead of springing back
+    // to full volume between the two. Resolves true when the last one finished.
+    AsyncFunction("playVoiceSequence") { uris: List<String>, volume: Double, promise: Promise ->
+      playSequence(uris, volume, promise)
     }.runOnQueue(Queues.MAIN)
 
     AsyncFunction("stopVoiceNote") { finish(false) }.runOnQueue(Queues.MAIN)
+
+    // Waits (up to maxMs) until no other app is speaking a navigation prompt, so a camera
+    // alert never talks over Waze mid-sentence. Resolves true when it is quiet, false when
+    // the wait ran out (the caller then plays anyway: a camera warning is never swallowed).
+    AsyncFunction("waitForQuiet") { maxMs: Int, promise: Promise ->
+      val deadline = SystemClock.elapsedRealtime() + maxMs.coerceIn(0, MAX_QUIET_WAIT_MS)
+      fun poll() {
+        when {
+          !otherGuidanceSpeaking() -> promise.resolve(true)
+          SystemClock.elapsedRealtime() >= deadline -> promise.resolve(false)
+          else -> quietHandler.postDelayed({ poll() }, QUIET_POLL_MS)
+        }
+      }
+      poll()
+    }.runOnQueue(Queues.MAIN)
 
     // Lowers every other app (Waze, Maps, Spotify) while a spoken alert plays; restoreOthers hands it back.
     AsyncFunction("duckOthers") {
@@ -132,6 +136,79 @@ class BoaRouteDriveModule : Module() {
     .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
     .build()
+
+  /**
+   * True while another app has a navigation-guidance player running (Waze or Maps
+   * speaking a turn). Android lets any app see the attributes of active players, not
+   * whose they are. Our own note does not count.
+   */
+  private fun otherGuidanceSpeaking(): Boolean {
+    if (player != null) return false
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      return try {
+        audioManager.activePlaybackConfigurations.any {
+          it.audioAttributes.usage == AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
+        }
+      } catch (_: Exception) {
+        false
+      }
+    }
+    return false
+  }
+
+  private fun playSequence(uris: List<String>, volume: Double, promise: Promise) {
+    finish(false)
+    if (uris.isEmpty()) {
+      promise.resolve(false)
+      return
+    }
+    val attrs = navigationAttributes()
+    // A phone call refuses focus and must not be talked over. Anything else: a hazard
+    // warning matters more than another app's volume, so it plays even if focus is refused.
+    if (!requestFocus(attrs) && inCall()) {
+      promise.resolve(false)
+      return
+    }
+    queued = uris
+    queuedIndex = 0
+    queuedLevel = volume.coerceIn(0.0, 1.0).toFloat()
+    pending = promise
+    playCurrent(attrs)
+  }
+
+  /** Starts the file at queuedIndex. The first one waits a beat so other apps have already dipped. */
+  private fun playCurrent(attrs: AudioAttributes) {
+    val mp = MediaPlayer()
+    player = mp
+    try {
+      mp.setAudioAttributes(attrs)
+      setSource(mp, queued[queuedIndex])
+      mp.setVolume(queuedLevel, queuedLevel)
+      val lead = if (queuedIndex == 0) DUCK_LEAD_MS else 0L
+      mp.setOnPreparedListener { prepared ->
+        mainHandler.postDelayed({
+          if (player === prepared) prepared.start()
+        }, lead)
+      }
+      mp.setOnCompletionListener { done ->
+        if (player !== done) return@setOnCompletionListener
+        if (queuedIndex + 1 < queued.size) {
+          queuedIndex++
+          releasePlayer()
+          playCurrent(attrs)
+        } else {
+          finish(true)
+        }
+      }
+      mp.setOnErrorListener { p, what, extra ->
+        if (player === p) fail("E_VOICE_NOTE", "Playback failed ($what/$extra)")
+        true
+      }
+      mp.prepareAsync()
+    } catch (e: Exception) {
+      fail("E_VOICE_NOTE", e.message ?: "Could not play the voice note")
+    }
+  }
 
   private fun inCall(): Boolean {
     val mode = audioManager.mode
@@ -242,7 +319,8 @@ class BoaRouteDriveModule : Module() {
     }
   }
 
-  private fun release() {
+  /** Stops and frees the current file only; audio focus stays held for the next one in the sequence. */
+  private fun releasePlayer() {
     mainHandler.removeCallbacksAndMessages(null)
     player?.let {
       it.setOnCompletionListener(null)
@@ -256,6 +334,11 @@ class BoaRouteDriveModule : Module() {
       it.release()
     }
     player = null
+  }
+
+  private fun release() {
+    releasePlayer()
+    queued = emptyList()
     abandonFocus()
   }
 

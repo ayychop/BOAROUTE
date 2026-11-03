@@ -104,3 +104,19 @@ export function useTheme(): ThemeValue {
   if (!ctx) throw new Error('useTheme must be used inside ThemeProvider');
   return ctx;
 }
+
+/**
+ * Renders its children in the Noir palette (pure black, glowing gold) whatever the
+ * ambiance is. For premium screens that are always black and gold, such as Promotions.
+ * Every themed component inside (text, fields, cards, the ambient background) follows it.
+ */
+export function NoirScope({ children }: { children: ReactNode }) {
+  const parent = useTheme();
+  const off = useSharedValue(0);
+  const on = useSharedValue(1);
+  const value = useMemo<ThemeValue>(
+    () => ({ ...parent, palette: PALETTES.cockpit, phase: 'cockpit', layers: { dawn: off, focus: off, cockpit: on } }),
+    [parent, off, on],
+  );
+  return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
+}

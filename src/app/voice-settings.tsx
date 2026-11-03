@@ -12,8 +12,10 @@ import { APPROACH_ALERT_M } from '@/lib/voice-alerts';
 import { hasBackgroundAlertsPermission } from '@/services/hazard-watch';
 import {
   CAMERA_ALERTS_PREF,
+  CAMERA_CHIME_PREF,
   POLICE_ALERTS_PREF,
   cameraAlertsOn,
+  cameraChimeOn,
   playVoiceNote,
   policeAlertsOn,
   setVoiceNav,
@@ -30,6 +32,7 @@ export default function VoiceSettings() {
   const { palette } = useTheme();
   const [volume, setVolume] = useState(voiceVolume);
   const [cameras, setCameras] = useState(cameraAlertsOn);
+  const [chime, setChime] = useState(cameraChimeOn);
   const [police, setPolice] = useState(policeAlertsOn);
   const [voiceNav, setVoiceNavState] = useState(voiceNavOn);
   const [locationOk, setLocationOk] = useState<boolean | null>(null);
@@ -50,6 +53,15 @@ export default function VoiceSettings() {
             onChange={(on) => {
               setCameras(on);
               setPref(CAMERA_ALERTS_PREF, String(on));
+            }}
+          />
+          <ToggleRow
+            label="Chime before camera alerts"
+            hint="A short gold chime first, so you are listening when the voice starts. It also cuts through Waze. BOAROUTE waits for Waze to finish its own sentence rather than talking over it."
+            value={chime}
+            onChange={(on) => {
+              setChime(on);
+              setPref(CAMERA_CHIME_PREF, String(on));
             }}
           />
           <View style={{ marginTop: 12 }}>

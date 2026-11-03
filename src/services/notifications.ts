@@ -5,6 +5,7 @@ import { planReminders } from '@/lib/reminders';
 import type { WorkEvent } from '@/lib/types';
 
 export const REMINDER_CHANNEL = 'reminders';
+export const PROMOTION_CHANNEL = 'promotions';
 const KIND = 'event-reminder';
 
 let configured = false;
@@ -24,6 +25,14 @@ export async function configureNotifications(): Promise<void> {
     await Notifications.setNotificationChannelAsync(REMINDER_CHANNEL, {
       name: 'Event reminders',
       description: 'Reminders the day before and the morning of your work events',
+      // eslint-disable-next-line import/namespace -- exported via `export *` from a .types module; exists at runtime
+      importance: Notifications.AndroidImportance.HIGH,
+      lightColor: '#CDA960',
+      vibrationPattern: [0, 200, 120, 200],
+    });
+    await Notifications.setNotificationChannelAsync(PROMOTION_CHANNEL, {
+      name: 'Promotion reminders',
+      description: 'A reminder the day before a promotion you are tracking ends',
       // eslint-disable-next-line import/namespace -- exported via `export *` from a .types module; exists at runtime
       importance: Notifications.AndroidImportance.HIGH,
       lightColor: '#CDA960',

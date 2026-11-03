@@ -28,7 +28,7 @@ import { isWorkingDate } from '@/lib/workdays';
 import { useAuth } from '@/providers/AuthProvider';
 import { useData } from '@/providers/DataProvider';
 import { navigateWithWaze } from '@/services/drive';
-import { fetchRouteOptions } from '@/services/functions';
+import { planRoute } from '@/services/routing';
 import { useTheme } from '@/theme/ThemeProvider';
 
 function readStops(): number {
@@ -87,7 +87,7 @@ export default function RouteScreen() {
   useEffect(() => {
     if (points.length < 2) return;
     let alive = true;
-    fetchRouteOptions(points).then(({ result, liveError: err }) => {
+    planRoute(points).then(({ result, liveError: err }) => {
       if (!alive) return;
       setRouteState({ key: pointsKey, result, liveError: err });
       const first = routeChoices(result)[0];
@@ -297,7 +297,7 @@ export default function RouteScreen() {
           </View>
           {liveError ? (
             <Txt variant="caption" tone="warning">
-              {liveError} Showing an offline estimate.
+              {liveError} {activeOption && activeOption.steps.length > 0 ? 'Using the road route without traffic.' : 'Showing an offline estimate.'}
             </Txt>
           ) : null}
           <NeonButton

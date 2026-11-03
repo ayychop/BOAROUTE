@@ -108,6 +108,18 @@ export function isRecordedClip(clip: VoiceClip): boolean {
  */
 export const CAMERA_CLIP_VOLUME = 1;
 
+/**
+ * Longest a camera alert holds back for another app's navigation voice (Waze
+ * finishing "In 400 yards, turn left") before playing anyway. At motorway
+ * speed this costs under 100 m of the 800 m warning, and the alert is never dropped.
+ */
+export const NAV_VOICE_WAIT_MS = 3000;
+
+/** Files for one recorded alert in order: the attention chime first when it is on and available, then the voice note. */
+export function alertPlaybackFiles(voiceUri: string, chimeUri: string | null | undefined, chimeOn: boolean): string[] {
+  return chimeOn && chimeUri ? [chimeUri, voiceUri] : [voiceUri];
+}
+
 /** Spoken alert volume pref (police, turn-by-turn), 0 to 1. Default full. */
 export function parseVolume(raw: string | null | undefined): number {
   const v = raw == null ? NaN : Number(raw);

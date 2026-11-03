@@ -4,7 +4,7 @@ import * as Speech from 'expo-speech';
 import { Platform } from 'react-native';
 import { BoaRouteDrive } from '../../modules/boaroute-drive';
 import { getPref, setPref } from '@/lib/prefs';
-import { ALL_ALERTS_ON, CAMERA_CLIP_VOLUME, cuePhrase, isRecordedClip, parseToggle, parseVolume, type AlertToggles, type VoiceClip } from '@/lib/voice-alerts';
+import { ALL_ALERTS_ON, CAMERA_CLIP_VOLUME, NAV_VOICE_WAIT_MS, alertPlaybackFiles, cuePhrase, isRecordedClip, parseToggle, parseVolume, type AlertToggles, type VoiceClip } from '@/lib/voice-alerts';
 
 /**
  * Plays the speed camera and police voice notes, and speaks turn-by-turn
@@ -23,11 +23,22 @@ import { ALL_ALERTS_ON, CAMERA_CLIP_VOLUME, cuePhrase, isRecordedClip, parseTogg
  * a car's own prompts use), plays, then gives focus back so they return to full
  * volume. That works while another app is in front because the hazard
  * foreground service keeps this process running.
+ *
+ * Waze has its own voice and Android has no way for one app to silence another,
+ * so BOAROUTE does three things instead:
+ *  1. waits (up to NAV_VOICE_WAIT_MS) for Waze to finish its sentence, so the two
+ *     voices never overlap and neither is cut off;
+ *  2. plays a short gold chime first, so the driver's attention is already on the
+ *     alert when the voice starts, and it cuts through a ducked Waze;
+ *  3. holds one audio focus session across chime and voice, so Waze stays dipped
+ *     the whole time and does not pop back to full volume between the two.
  */
 
 const CLIPS: Partial<Record<VoiceClip, number>> = {
   camera_approaching: require('../../assets/sounds/camera_approaching.mp3'),
 };
+// Played before the recorded camera note. Regenerate with scripts/make-camera-chime.py.
+const CHIME: number = require('../../assets/sounds/camera_chime.wav');
 
 export const VOICE_VOLUME_PREF = 'voice.volume';
 
@@ -42,6 +53,12 @@ export function setVoiceVolume(v: number) {
 export const CAMERA_ALERTS_PREF = 'alerts.camera';
 export const POLICE_ALERTS_PREF = 'alerts.police';
 export const VOICE_NAV_PREF = 'nav.voice';
+export const CAMERA_CHIME_PREF = 'alerts.chime';
+
+/** Settings > Voice alerts > "Chime before camera alerts". On unless switched off. */
+export function cameraChimeOn(): boolean {
+  return parseToggle(getPref(CAMERA_CHIME_PREF), true);
+}
 
 /** Settings > Voice alerts > "Speed camera alerts". On unless switched off. */
 export function cameraAlertsOn(): boolean {
@@ -70,9 +87,17 @@ export function setVoiceNav(on: boolean) {
 }
 
 const localUris = new Map<VoiceClip, string>();
+let chimeUri: string | null = null;
 
 /** Copies the recordings out of the bundle once, so the first alert has no load delay. */
 export async function preloadVoiceNotes(): Promise<void> {
+  if (!chimeUri) {
+    try {
+      chimeUri = (await Asset.fromModule(CHIME).downloadAsync()).localUri ?? null;
+    } catch {
+      // The alert plays without the chime.
+    }
+  }
   await Promise.all(
     (Object.keys(CLIPS) as VoiceClip[]).map(async (clip) => {
       const source = CLIPS[clip];
@@ -101,6 +126,12 @@ async function playWithExpoAudio(clip: VoiceClip, volume: number): Promise<boole
   return true;
 }
 
+/** Holds back (briefly) while Waze or Maps speaks a turn. Resolves either way; older builds without the native call skip it. */
+async function waitForOtherVoice(): Promise<void> {
+  if (!BoaRouteDrive?.waitForQuiet) return;
+  await BoaRouteDrive.waitForQuiet(NAV_VOICE_WAIT_MS).catch(() => false);
+}
+
 /** Lets the other app's own volume ramp down before the first word, and back up after the last. */
 const DUCK_LEAD_MS = 150;
 const DUCK_TAIL_MS = 250;
@@ -122,7 +153,7 @@ function scheduleRestore() {
  * lower everyone else, speak, then hand the volume back (even when BOAROUTE is
  * in the background). Several alerts in a row hold one duck until the last ends.
  */
-async function speakDucked(text: string, volume: number): Promise<void> {
+async function speakDucked(text: string, volume: number, { politely = false }: { politely?: boolean } = {}): Promise<void> {
   speaking++;
   let ended = false;
   const end = () => {
@@ -137,6 +168,8 @@ async function speakDucked(text: string, volume: number): Promise<void> {
         clearTimeout(restoreTimer);
         restoreTimer = null;
       }
+      // Hazard alerts (not our own turn directions) let Waze finish its sentence first.
+      if (politely) await waitForOtherVoice();
       await BoaRouteDrive.duckOthers().catch(() => false);
       await new Promise((resolve) => setTimeout(resolve, DUCK_LEAD_MS));
     }
@@ -146,6 +179,18 @@ async function speakDucked(text: string, volume: number): Promise<void> {
   } catch {
     end();
   }
+}
+
+/**
+ * The recorded camera note through the native player: wait for Waze to stop talking, then the
+ * chime and the voice in one focus session. Builds without the sequence call play the voice alone.
+ */
+async function playRecordedNatively(clip: VoiceClip, uri: string, volume: number): Promise<void> {
+  if (!BoaRouteDrive) throw new Error('No native player');
+  await waitForOtherVoice();
+  const files = alertPlaybackFiles(uri, chimeUri, cameraChimeOn());
+  if (files.length > 1 && BoaRouteDrive.playVoiceSequence) await BoaRouteDrive.playVoiceSequence(files, volume);
+  else await BoaRouteDrive.playVoiceNote(uri, volume);
 }
 
 /**
@@ -162,7 +207,7 @@ export async function playVoiceNote(clip: VoiceClip, { force = false }: { force?
 
   // Police: the phone's own voice.
   if (!recorded) {
-    speakDucked(cuePhrase(clip), volume);
+    speakDucked(cuePhrase(clip), volume, { politely: true });
     return true;
   }
 
@@ -175,7 +220,7 @@ export async function playVoiceNote(clip: VoiceClip, { force = false }: { force?
       }
       if (uri) {
         // Do not await the whole clip: the location task must return quickly.
-        BoaRouteDrive.playVoiceNote(uri, volume).catch(() => playRecordingAnotherWay(clip, volume));
+        playRecordedNatively(clip, uri, volume).catch(() => playRecordingAnotherWay(clip, volume));
         return true;
       }
     }
@@ -196,7 +241,7 @@ async function playRecordingAnotherWay(clip: VoiceClip, volume: number): Promise
   } catch {
     // Fall through to speech.
   }
-  speakDucked(cuePhrase(clip), volume);
+  speakDucked(cuePhrase(clip), volume, { politely: true });
   return true;
 }
 

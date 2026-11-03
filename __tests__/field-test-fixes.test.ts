@@ -1,0 +1,197 @@
+import fs from 'fs';
+import path from 'path';
+import { NAV_VOICE_WAIT_MS, alertPlaybackFiles } from '../src/lib/voice-alerts';
+
+const root = path.join(__dirname, '..');
+const read = (file: string) => fs.readFileSync(path.join(root, file), 'utf8');
+
+describe('camera alert next to Waze', () => {
+  const kotlin = read('modules/boaroute-drive/android/src/main/java/expo/modules/boaroutedrive/BoaRouteDriveModule.kt');
+  const index = read('modules/boaroute-drive/index.ts');
+  const notes = read('src/services/voice-notes.ts');
+
+  it('plays the chime first, then the voice, when the chime is on and loaded', () => {
+    expect(alertPlaybackFiles('voice.mp3', 'chime.wav', true)).toEqual(['chime.wav', 'voice.mp3']);
+  });
+
+  it('plays the voice alone when the chime is off or missing', () => {
+    expect(alertPlaybackFiles('voice.mp3', 'chime.wav', false)).toEqual(['voice.mp3']);
+    expect(alertPlaybackFiles('voice.mp3', null, true)).toEqual(['voice.mp3']);
+    expect(alertPlaybackFiles('voice.mp3', undefined, true)).toEqual(['voice.mp3']);
+  });
+
+  it('holds back only briefly for Waze, so a warning is never dropped', () => {
+    expect(NAV_VOICE_WAIT_MS).toBeGreaterThanOrEqual(1000);
+    expect(NAV_VOICE_WAIT_MS).toBeLessThanOrEqual(4000);
+    expect(kotlin).toMatch(/MAX_QUIET_WAIT_MS = 4000/);
+    // Out of time resolves false; the caller then plays anyway.
+    expect(kotlin).toMatch(/SystemClock\.elapsedRealtime\(\) >= deadline -> promise\.resolve\(false\)/);
+  });
+
+  it('keeps the ducking navigation-guidance focus and holds ONE focus session across chime and voice', () => {
+    expect(kotlin).toContain('AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK');
+    expect(kotlin).toContain('USAGE_ASSISTANCE_NAVIGATION_GUIDANCE');
+    expect(kotlin).toContain('AsyncFunction("playVoiceSequence")');
+    // Moving from the chime to the voice frees the player but not the focus.
+    expect(kotlin).toMatch(/queuedIndex\+\+\s+releasePlayer\(\)\s+playCurrent\(attrs\)/);
+    // It must NOT take exclusive focus: that would cut Waze off mid-turn.
+    expect(kotlin).not.toContain('AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE');
+  });
+
+  it('detects another app speaking navigation without counting its own note, and cannot strand a waiting caller', () => {
+    expect(kotlin).toContain('activePlaybackConfigurations');
+    expect(kotlin).toMatch(/if \(player != null\) return false/);
+    expect(kotlin).toContain('private val quietHandler');
+    expect(kotlin).toMatch(/quietHandler\.postDelayed/);
+  });
+
+  it('is optional in the TypeScript module, so JS works on a phone with an older build', () => {
+    expect(index).toMatch(/playVoiceSequence\?\(/);
+    expect(index).toMatch(/waitForQuiet\?\(/);
+    expect(notes).toMatch(/if \(!BoaRouteDrive\?\.waitForQuiet\) return/);
+    expect(notes).toMatch(/files\.length > 1 && BoaRouteDrive\.playVoiceSequence/);
+  });
+
+  it('waits for Waze before camera and police alerts, but never before its own turn directions', () => {
+    expect(notes).toMatch(/playRecordedNatively[\s\S]*await waitForOtherVoice\(\)/);
+    expect(notes).toMatch(/speakDucked\(cuePhrase\(clip\), volume, \{ politely: true \}\)/);
+    const guidance = notes.slice(notes.indexOf('export function speakGuidance'));
+    expect(guidance).toContain('speakDucked(text, volume)');
+    expect(guidance).not.toContain('politely');
+  });
+
+  it('has a loud, short, valid chime asset', () => {
+    const wav = fs.readFileSync(path.join(root, 'assets/sounds/camera_chime.wav'));
+    expect(wav.toString('ascii', 0, 4)).toBe('RIFF');
+    expect(wav.toString('ascii', 8, 12)).toBe('WAVE');
+    const rate = wav.readUInt32LE(24);
+    const dataBytes = wav.readUInt32LE(40);
+    const seconds = dataBytes / (rate * 2);
+    expect(seconds).toBeGreaterThan(0.4);
+    expect(seconds).toBeLessThan(1.5);
+    let peak = 0;
+    for (let i = 44; i + 1 < wav.length; i += 2) peak = Math.max(peak, Math.abs(wav.readInt16LE(i)));
+    expect(peak / 32768).toBeGreaterThan(0.8);
+    expect(peak / 32768).toBeLessThan(1);
+  });
+
+  it('can be switched off in Voice alerts', () => {
+    const settings = read('src/app/voice-settings.tsx');
+    expect(settings).toContain('CAMERA_CHIME_PREF');
+    expect(notes).toMatch(/parseToggle\(getPref\(CAMERA_CHIME_PREF\), true\)/);
+  });
+});
+
+describe('live route on the map', () => {
+  const nav = read('src/app/navigate.tsx');
+  const route = read('src/app/(tabs)/route.tsx');
+
+  it('builds polyline coordinates once per route, not once per GPS fix', () => {
+    expect(nav).toMatch(/const routeCoords = useMemo\(\(\) => \(option \? option\.geometry\.map\(toCoord\) : \[\]\), \[option\]\)/);
+    expect(nav).toMatch(/const otherCoords = useMemo/);
+    expect(nav).not.toMatch(/<Polyline[^>]*coordinates=\{[^}]*\.map\(toCoord\)/);
+  });
+
+  it('plans through the road-route fallback, but refreshes traffic from the live source only', () => {
+    expect(nav).toMatch(/planRoute\(\[origin, \.\.\.req\.to\]\)/);
+    expect(route).toContain('planRoute(points)');
+    const refresh = nav.slice(nav.indexOf('const REROUTE') > -1 ? nav.indexOf('trip.current = {') : 0);
+    expect(refresh).toContain('await fetchRouteOptions([here, ...stops])');
+  });
+
+  it('tries live traffic first, then a real road route, then the straight-line estimate', () => {
+    const svc = read('src/services/routing.ts');
+    expect(svc.indexOf('await fetchRouteOptions(points)')).toBeGreaterThan(-1);
+    expect(svc.indexOf('await fetchRouteOptions(points)')).toBeLessThan(svc.indexOf('fetchOsrmLeg(points[i]'));
+    expect(svc).toMatch(/buildRouteOptions\(legs, new Date\(\), 'estimate'\)/);
+    expect(svc).toMatch(/return live;/);
+  });
+});
+
+describe('journey memory and landmark search', () => {
+  const screen = read('src/app/go-anywhere.tsx');
+
+  it('remembers a journey when it starts and offers recents before anything is typed', () => {
+    expect(screen).toContain('saveRecentDestination(');
+    expect(screen).toContain('useRecentDestinations()');
+    expect(screen).toContain('Recent destinations');
+    expect(screen).toContain('removeRecentDestination(r)');
+  });
+
+  it('searches landmarks by name instead of insisting on a postcode', () => {
+    expect(screen).toContain('searchPlaces(');
+    expect(screen).toMatch(/Wembley Stadium, Kilburn Station/);
+    expect(screen).not.toMatch(/Try a full UK postcode like/);
+    expect(screen).toMatch(/autoCapitalize="words"/);
+  });
+
+  it('sends one search per pause in typing, not one per letter', () => {
+    expect(screen).toMatch(/SEARCH_DEBOUNCE_MS = \d{3,}/);
+    expect(screen).toContain('clearTimeout(timer)');
+  });
+
+  it('keeps the Google key on the server', () => {
+    const fn = read('supabase/functions/place-search/index.ts');
+    expect(fn).toContain("Deno.env.get('GOOGLE_MAPS_API_KEY')");
+    expect(fn).toContain('requireUser');
+    const client = read('src/services/places.ts');
+    expect(client).not.toMatch(/places\.googleapis\.com/);
+    expect(client).not.toMatch(/AIza/);
+  });
+});
+
+describe('screensaver', () => {
+  const saver = read('src/app/drive-mode.tsx');
+
+  it('makes the crest the pulsing centrepiece with Reanimated, and holds still for Reduce Motion', () => {
+    expect(saver).toContain('function Crest(');
+    expect(saver).toMatch(/withRepeat\(withTiming\(1, \{ duration: 3200, easing: Easing\.inOut\(Easing\.sin\) \}\), -1, true\)/);
+    expect(saver).toContain('useReducedMotion()');
+    expect(saver).toMatch(/if \(reduced\) return/);
+    expect(saver).toContain('<BRLogo size={size} animated glow />');
+  });
+
+  it('centres every piece of text on the one axis', () => {
+    expect(saver).toMatch(/clock\} align="center"|style=\{styles\.clock\} align="center"/);
+    expect(saver).toMatch(/styles\.date/);
+    expect(saver).not.toMatch(/BOA ROUTE · Drive mode/);
+  });
+
+  it('uses your chosen apps instead of a fixed three', () => {
+    expect(saver).toContain('<AppShortcutBar dark centered max={4}');
+    expect(saver).not.toMatch(/openSpotify|openEmail/);
+  });
+});
+
+describe('new screens are wired in', () => {
+  const layout = read('src/app/_layout.tsx');
+  const home = read('src/app/(tabs)/index.tsx');
+  const me = read('src/app/(tabs)/profile.tsx');
+
+  it('registers Promotions, the promotion form and Home shortcuts', () => {
+    for (const name of ['promotions', 'promotion-edit', 'app-shortcuts']) {
+      expect(layout).toContain(`<Stack.Screen name="${name}"`);
+      expect(fs.existsSync(path.join(root, 'src/app', `${name}.tsx`))).toBe(true);
+    }
+  });
+
+  it('shows the quick apps and a Promotions tile on Home, and links both from Me', () => {
+    expect(home).toContain('<AppShortcutBar />');
+    expect(home).toContain("router.push('/promotions')");
+    expect(me).toContain('href="/app-shortcuts"');
+    expect(me).toContain('href="/promotions"');
+  });
+
+  it('keeps Promotions black and gold in every ambiance', () => {
+    expect(read('src/app/promotions.tsx')).toContain('<NoirScope>');
+    expect(read('src/app/promotion-edit.tsx')).toContain('<NoirScope>');
+  });
+
+  it('counts down live and schedules the reminder 24 hours ahead', () => {
+    expect(read('src/components/PromotionCountdown.tsx')).toContain('useNow(1000)');
+    const svc = read('src/services/promotion-reminders.ts');
+    expect(svc).toContain('SchedulableTriggerInputTypes.DATE');
+    expect(svc).toContain('reminderTime(promo.expiresAt, now)');
+    expect(read('src/lib/promotions.ts')).toMatch(/REMINDER_LEAD_MS = DAY/);
+  });
+});

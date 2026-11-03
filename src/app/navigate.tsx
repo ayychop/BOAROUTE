@@ -34,6 +34,7 @@ import type { LatLng } from '@/lib/types';
 import { isVoiceAlertType } from '@/lib/voice-alerts';
 import { navigateWithWaze } from '@/services/drive';
 import { fetchRouteOptions } from '@/services/functions';
+import { planRoute } from '@/services/routing';
 import { useAuth } from '@/providers/AuthProvider';
 import { clearHazard, fetchLiveHazards, reportHazard } from '@/services/hazards';
 import { announceHazardAhead, setRouteAwareAlerts, startHazardWatch, stopHazardWatch } from '@/services/hazard-watch';
@@ -312,7 +313,11 @@ export default function Navigate() {
   const choices = useMemo(() => (options ? routeChoices(options) : []), [options]);
   // The picked kind (the nth of it for alternatives); after a reroute the same kind is kept, else the recommended route.
   const option: RouteOption | null = choices.filter((o) => o.kind === choice.kind)[choice.n] ?? choices[0] ?? null;
-  const others = choices.filter((o) => o !== option);
+  const others = useMemo(() => choices.filter((o) => o !== option), [choices, option]);
+  // Polyline coordinates are built once per route, not once per GPS fix. A fresh array on every render
+  // (once a second while driving) makes the Android map rebuild each line natively, which stutters and can drop the route.
+  const routeCoords = useMemo(() => (option ? option.geometry.map(toCoord) : []), [option]);
+  const otherCoords = useMemo(() => others.map((o) => o.geometry.map(toCoord)), [others]);
   const prepared = useMemo(() => (option ? prepareRoute(option.geometry, option.steps) : null), [option]);
   const pickOption = (o: RouteOption) => setChoice({ kind: o.kind, n: choices.filter((c) => c.kind === o.kind).indexOf(o) });
 
@@ -376,7 +381,7 @@ export default function Navigate() {
 
   // 2. Plan with live traffic.
   const plan = useCallback(async (from: LatLng, stops: NavDestination[]) => {
-    const { result, liveError: err } = await fetchRouteOptions([from, ...stops]);
+    const { result, liveError: err } = await planRoute([from, ...stops]);
     setOptions(result);
     setLiveError(err);
     lastVertex.current = 0;
@@ -387,7 +392,7 @@ export default function Navigate() {
   useEffect(() => {
     if (!origin || !req) return;
     let alive = true;
-    fetchRouteOptions([origin, ...req.to])
+    planRoute([origin, ...req.to])
       .then(({ result, liveError: err }) => {
         if (!alive) return;
         setOptions(result);
@@ -401,12 +406,10 @@ export default function Navigate() {
 
   // Frame the whole route while previewing.
   useEffect(() => {
-    if (!option || navigating || !MAPS_READY) return;
-    const coords = option.geometry.map(toCoord);
-    if (coords.length < 2) return;
-    const t = setTimeout(() => mapRef.current?.fitToCoordinates(coords, { edgePadding: { top: insets.top + 90, right: 40, bottom: 320, left: 40 }, animated: true }), 250);
+    if (!option || navigating || !MAPS_READY || routeCoords.length < 2) return;
+    const t = setTimeout(() => mapRef.current?.fitToCoordinates(routeCoords, { edgePadding: { top: insets.top + 90, right: 40, bottom: 320, left: 40 }, animated: true }), 250);
     return () => clearTimeout(t);
-  }, [option, navigating, insets.top]);
+  }, [option, routeCoords, navigating, insets.top]);
 
   // 3. Hazards: load now and refresh every minute.
   const loadHazards = useCallback(() => {
@@ -738,12 +741,12 @@ export default function Navigate() {
       }}
     >
       {!navigating &&
-        others.map((o, i) => <Polyline key={`${o.kind}-${i}`} coordinates={o.geometry.map(toCoord)} strokeColor="rgba(201,205,212,0.45)" strokeWidth={4} tappable onPress={() => pickOption(o)} />)}
-      {option && (
+        others.map((o, i) => <Polyline key={`${o.kind}-${i}`} coordinates={otherCoords[i]} strokeColor="rgba(201,205,212,0.45)" strokeWidth={4} tappable onPress={() => pickOption(o)} />)}
+      {option && routeCoords.length >= 2 && (
         <>
           {/* Route trail in the driver's chosen colour, with a soft glow underneath. */}
-          <Polyline coordinates={option.geometry.map(toCoord)} strokeColor={`${routeColor}59`} strokeWidth={14} />
-          <Polyline coordinates={option.geometry.map(toCoord)} strokeColor={routeColor} strokeWidth={navigating ? 6 : 5} />
+          <Polyline coordinates={routeCoords} strokeColor={`${routeColor}59`} strokeWidth={14} />
+          <Polyline coordinates={routeCoords} strokeColor={routeColor} strokeWidth={navigating ? 6 : 5} />
         </>
       )}
       {waypoints.map((w, i) => (
@@ -930,7 +933,7 @@ export default function Navigate() {
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                   <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: live ? NAV.success : NAV.warning }} />
                   <Txt variant="caption" numberOfLines={2} maxFontSizeMultiplier={1.15} style={{ flex: 1, color: live ? NAV.success : NAV.warning }}>
-                    {live ? 'Live traffic included' : `${liveError ?? 'Live traffic unavailable'} Showing an estimate.`}
+                    {live ? 'Live traffic included' : `${liveError ?? 'Live traffic unavailable'} ${option && option.steps.length > 0 ? 'Using the road route without traffic.' : 'Showing an estimate.'}`}
                     {!MAPS_READY ? ' Add a Google Maps key to enable the live map.' : ''}
                   </Txt>
                 </View>

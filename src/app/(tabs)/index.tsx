@@ -4,6 +4,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
 import { useMemo, useState, type ReactNode } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { AppShortcutBar } from '@/components/AppShortcutBar';
 import { EventTypeBadge } from '@/components/badges';
 import { Chip } from '@/components/controls';
 import { BRLogo } from '@/components/BRLogo';
@@ -19,6 +20,8 @@ import { Odometer } from '@/components/Odometer';
 import { Screen, SectionHeader } from '@/components/Screen';
 import { Txt } from '@/components/Txt';
 import { useLayout } from '@/hooks/useLayout';
+import { usePromotions } from '@/hooks/usePromotions';
+import { useShortcutSelection } from '@/hooks/useShortcutSelection';
 import { useUnits } from '@/hooks/useUnits';
 import { useNow } from '@/hooks/useNow';
 import { patchCoverage } from '@/lib/coverage';
@@ -30,6 +33,7 @@ import { odometerValue } from '@/lib/odometer';
 import { computeDue, monthProgress } from '@/lib/route-engine';
 import { BIG_HEADER_CHARS, GREETINGS, parseGreetingIndex, pickGreetingIndex, renderGreeting } from '@/lib/greetings';
 import { prefsFor } from '@/lib/preferences';
+import { promotionsSummary } from '@/lib/promotions';
 import { getPref, setPref } from '@/lib/prefs';
 import { vehicleFor } from '@/lib/vehicles';
 import { isWorkingDate, workingDatesLeft } from '@/lib/workdays';
@@ -103,6 +107,9 @@ export default function Hub() {
 
   const nowMs = useNow();
   const now = new Date(nowMs);
+  const promotions = usePromotions();
+  const promoSummary = useMemo(() => promotionsSummary(promotions, nowMs), [promotions, nowMs]);
+  const shortcutCount = useShortcutSelection().length;
   // The dashboard is always this month (it resets on the 1st); the chips look back at earlier ones.
   const currentMonth = today.slice(0, 7);
   const [picked, setPicked] = useState<string | null>(null);
@@ -155,6 +162,24 @@ export default function Hub() {
       </View>
     </View>
   );
+
+  // Other apps, one tap away for the moment you pull over (chosen in Me > Home shortcuts).
+  const quickApps =
+    shortcutCount > 0 ? (
+      <GlassCard animateIn={false} style={{ marginBottom: 14, paddingVertical: 14 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+          <Txt variant="label" tone="dim">
+            Quick apps
+          </Txt>
+          <Pressable onPress={() => router.push('/app-shortcuts')} hitSlop={8} accessibilityRole="link" accessibilityLabel="Choose your quick apps">
+            <Txt variant="label" tone="primary">
+              Edit
+            </Txt>
+          </Pressable>
+        </View>
+        <AppShortcutBar />
+      </GlassCard>
+    ) : null;
 
   const monthPicker = (
     <View style={{ marginBottom: 14 }}>
@@ -284,6 +309,7 @@ export default function Hub() {
           <ActionTile key="event" index={7} icon="calendar" label="Log event" sub="Sales Day, OOH, meetings" onPress={() => router.push('/event-new')} />,
           <ActionTile key="export" index={8} icon="document-text" tone="gold" label="Export report" sub={`${monthTitle(month)} · PDF or HTML`} onPress={() => router.navigate({ pathname: '/finances', params: { month } })} />,
           <ActionTile key="ai" index={8} icon="sparkles" label="Draft a message" sub="Notes and emails" onPress={() => router.push('/ai-writer')} />,
+          <ActionTile key="promos" index={9} icon="pricetags" tone="gold" label="Promotions" sub={promoSummary.sub} onPress={() => router.push('/promotions')} />,
           <ActionTile key="games" index={9} icon="game-controller" tone="gold" label="Game Hub" sub="Break-time games" onPress={() => router.push('/games')} />,
           isAdmin ? <ActionTile key="admin" index={9} icon="shield-checkmark" tone="gold" label="Store management" sub="Assign and move stores" onPress={() => router.push('/admin/stores')} /> : null,
           <ActionTile key="stores" index={10} icon="storefront" label="My stores" sub={`${myStores.length} on your patch`} onPress={() => router.push('/my-stores')} />,
@@ -295,6 +321,7 @@ export default function Hub() {
   return (
     <Screen inTabs onRefresh={onRefresh} refreshing={refreshing}>
       {header}
+      {quickApps}
       {monthPicker}
       <DataErrorBanner />
       {expanded ? (
