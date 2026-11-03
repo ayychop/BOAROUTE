@@ -132,3 +132,79 @@ describe('assessTraffic', () => {
     expect(assessTraffic(current, 4000, [], null)).toEqual({ action: 'keep' });
   });
 });
+
+describe('Google Routes refusal diagnostics', () => {
+  // Real shapes of Routes API error bodies.
+  const refusal = (httpStatus: number, status: string, reason: string, message: string, metadata: Record<string, string> = {}) => ({
+    httpStatus,
+    body: { error: { code: httpStatus, status, message, details: [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason, domain: 'googleapis.com', metadata }] } },
+  });
+  // Loaded lazily so a failure here names the helper rather than breaking the whole file.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { describeGoogleError } = require('../supabase/functions/_shared/route-analysis');
+
+  it('names Routes API not enabled', () => {
+    const r = refusal(403, 'PERMISSION_DENIED', 'SERVICE_DISABLED', 'Routes API has not been used in project 123 before or it is disabled.', { service: 'routes.googleapis.com', consumer: 'projects/123' });
+    const info = describeGoogleError(r.httpStatus, r.body);
+    expect(info).toMatchObject({ httpStatus: 403, googleStatus: 'PERMISSION_DENIED', reason: 'SERVICE_DISABLED', service: 'routes.googleapis.com', keyProject: 'projects/123' });
+    expect(info.hint).toMatch(/enable "Routes API"/i);
+  });
+
+  it('names a key whose API restriction leaves out the Routes API', () => {
+    const r = refusal(403, 'PERMISSION_DENIED', 'API_KEY_SERVICE_BLOCKED', 'Requests to this API routes.googleapis.com method are blocked.');
+    expect(describeGoogleError(r.httpStatus, r.body).hint).toMatch(/API restriction/i);
+  });
+
+  it('explains that an Android-restricted Maps key cannot be used from the server', () => {
+    const r = refusal(403, 'PERMISSION_DENIED', 'API_KEY_ANDROID_APP_BLOCKED', 'Requests from this Android client application <empty> are blocked.');
+    const info = describeGoogleError(r.httpStatus, r.body);
+    expect(info.reason).toBe('API_KEY_ANDROID_APP_BLOCKED');
+    expect(info.hint).toMatch(/server key/i);
+  });
+
+  it('names an invalid key, and a deleted or mistyped one is not blamed on the eco route option', () => {
+    const r = refusal(400, 'INVALID_ARGUMENT', 'API_KEY_INVALID', 'API key not valid. Please pass a valid API key.');
+    const info = describeGoogleError(r.httpStatus, r.body);
+    expect(info.reason).toBe('API_KEY_INVALID');
+    expect(info.reason?.startsWith('API_KEY')).toBe(true);
+    expect(info.hint).toMatch(/does not recognise/i);
+  });
+
+  it('copes with bodies that are not Google errors, and never includes a key', () => {
+    expect(describeGoogleError(502, null)).toMatchObject({ httpStatus: 502, reason: null, message: null });
+    expect(describeGoogleError(429, { error: { status: 'RESOURCE_EXHAUSTED' } }).hint).toMatch(/quota/i);
+    expect(JSON.stringify(describeGoogleError(403, { error: { status: 'PERMISSION_DENIED' } }))).not.toMatch(/AIza/);
+  });
+});
+
+describe('route-options configuration reporting', () => {
+  const fn = read('supabase/functions/route-options/index.ts');
+
+  it('says which secret is missing, without printing any value', () => {
+    expect(fn).toContain("'[route-options] secrets'");
+    expect(fn).toContain("'Live routing is not configured yet.'");
+    expect(fn).toContain('GOOGLE_MAPS_API_KEY');
+    expect(fn).toMatch(/set \(\$\{googleKey\.length\} chars\)/);
+    expect(fn).not.toMatch(/console\.\w+\([^)]*\bkey\b[^)]*\)/);
+  });
+
+  it('logs Google\'s exact error, and trims pasted secrets', () => {
+    expect(fn).toContain("'[route-options] Google Routes error'");
+    expect(fn).toMatch(/\(Deno\.env\.get\('GOOGLE_MAPS_API_KEY'\) \?\? ''\)\.trim\(\)/);
+  });
+
+  it('the app logs the server detail and shows it first', () => {
+    const client = read('src/services/functions.ts');
+    expect(client).toContain("describeFunctionError('route-options', error)");
+    expect(client).toContain('info.detail ?? info.message');
+  });
+});
+
+describe('Maps SDK key (build time) vs routing key (server)', () => {
+  const cfg = read('app.config.js');
+
+  it('reads the Maps SDK key from the build environment, never the client bundle', () => {
+    expect(cfg).toContain("process.env.GOOGLE_MAPS_API_KEY");
+    expect(cfg).not.toContain('EXPO_PUBLIC_GOOGLE_MAPS_API_KEY');
+  });
+});

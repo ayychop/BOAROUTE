@@ -8,6 +8,7 @@
 import { corsHeaders, json, requireUser } from '../_shared/http.ts';
 import {
   buildRouteOptions,
+  describeGoogleError,
   googleRouteToMapbox,
   ROUTES_API_FIELD_MASK,
   routesApiToGoogle,
@@ -42,32 +43,44 @@ function parsePoints(body: unknown): Point[] {
 let fuelEfficientRefused = false;
 
 async function fetchGoogleLeg(from: Point, to: Point, key: string): Promise<MapboxRoute[]> {
-  const request = (withEco: boolean) =>
-    fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': key, 'X-Goog-FieldMask': ROUTES_API_FIELD_MASK },
-      body: JSON.stringify({
-        origin: { location: { latLng: { latitude: from.lat, longitude: from.lng } } },
-        destination: { location: { latLng: { latitude: to.lat, longitude: to.lng } } },
-        travelMode: 'DRIVE',
-        // Live traffic. TRAFFIC_UNAWARE would ignore current conditions.
-        routingPreference: 'TRAFFIC_AWARE_OPTIMAL',
-        // Up to three alternatives besides the default route.
-        computeAlternativeRoutes: true,
-        ...(withEco ? { requestedReferenceRoutes: ['FUEL_EFFICIENT'] } : null),
-        languageCode: 'en-GB',
-        regionCode: 'GB',
-        units: 'IMPERIAL',
-      }),
-    });
+  const request = async (withEco: boolean): Promise<Response> => {
+    try {
+      return await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Goog-Api-Key': key, 'X-Goog-FieldMask': ROUTES_API_FIELD_MASK },
+        body: JSON.stringify({
+          origin: { location: { latLng: { latitude: from.lat, longitude: from.lng } } },
+          destination: { location: { latLng: { latitude: to.lat, longitude: to.lng } } },
+          travelMode: 'DRIVE',
+          // Live traffic. TRAFFIC_UNAWARE would ignore current conditions.
+          routingPreference: 'TRAFFIC_AWARE_OPTIMAL',
+          // Up to three alternatives besides the default route.
+          computeAlternativeRoutes: true,
+          ...(withEco ? { requestedReferenceRoutes: ['FUEL_EFFICIENT'] } : null),
+          languageCode: 'en-GB',
+          regionCode: 'GB',
+          units: 'IMPERIAL',
+        }),
+      });
+    } catch (e) {
+      console.error('[route-options] Google Routes network error:', e instanceof Error ? e.message : e);
+      throw new Error('Google Routes could not be reached');
+    }
+  };
   let res = await request(!fuelEfficientRefused);
   let data = await res.json().catch(() => null);
-  if (res.status === 400 && !fuelEfficientRefused) {
+  // A bad key also answers 400, so only blame the fuel-efficient option when the key itself is fine.
+  if (res.status === 400 && !fuelEfficientRefused && !describeGoogleError(res.status, data).reason?.startsWith('API_KEY')) {
     fuelEfficientRefused = true;
     res = await request(false);
     data = await res.json().catch(() => null);
   }
-  if (!res.ok) throw new Error(`Google Routes ${res.status}${data?.error?.message ? `: ${data.error.message}` : ''}`);
+  if (!res.ok) {
+    const info = describeGoogleError(res.status, data);
+    console.error('[route-options] Google Routes error', JSON.stringify(info));
+    const label = [info.googleStatus, info.reason].filter(Boolean).join(' / ');
+    throw new Error(`Google Routes ${res.status}${label ? ` (${label})` : ''}${info.message ? `: ${info.message}` : ''}`);
+  }
   const routes = (data?.routes ?? []) as RoutesApiRoute[];
   if (routes.length === 0) throw new Error('Google Routes returned no routes');
   return routes.map((r) => googleRouteToMapbox(routesApiToGoogle(r)));
@@ -98,9 +111,18 @@ Deno.serve(async (req) => {
   const userId = await requireUser(req);
   if (!userId) return json({ error: 'Please sign in again' }, 401);
 
-  const googleKey = Deno.env.get('GOOGLE_MAPS_API_KEY');
-  const token = Deno.env.get('MAPBOX_ACCESS_TOKEN');
-  if (!googleKey && !token) return json({ error: 'Live routing is not configured yet.' }, 503);
+  // Trimmed: a secret pasted with a trailing space or newline is invalid to Google, and an empty one counts as missing.
+  const googleKey = (Deno.env.get('GOOGLE_MAPS_API_KEY') ?? '').trim();
+  const token = (Deno.env.get('MAPBOX_ACCESS_TOKEN') ?? '').trim();
+  // Presence only, never the values.
+  console.log('[route-options] secrets', JSON.stringify({ GOOGLE_MAPS_API_KEY: googleKey ? `set (${googleKey.length} chars)` : 'MISSING', MAPBOX_ACCESS_TOKEN: token ? `set (${token.length} chars)` : 'MISSING' }));
+  if (!googleKey && !token) {
+    console.error('[route-options] NOT CONFIGURED: this Supabase project has no GOOGLE_MAPS_API_KEY or MAPBOX_ACCESS_TOKEN secret (Edge Functions > Secrets).');
+    return json(
+      { error: 'Live routing is not configured yet.', code: 'routing_secrets_missing', detail: 'The route-options function has neither a GOOGLE_MAPS_API_KEY nor a MAPBOX_ACCESS_TOKEN secret in this Supabase project.' },
+      503,
+    );
+  }
 
   let points: Point[];
   try {
@@ -116,13 +138,13 @@ Deno.serve(async (req) => {
         return json(buildRouteOptions(legs, new Date(), 'google'));
       } catch (error) {
         if (!token) throw error;
-        console.error('route-options google, falling back to mapbox:', error);
+        console.error('[route-options] google failed, falling back to mapbox:', error instanceof Error ? error.message : error);
       }
     }
     const legs = await Promise.all(points.slice(1).map((to, i) => fetchLeg(points[i], to, token as string)));
     return json(buildRouteOptions(legs, new Date(), 'mapbox'));
   } catch (error) {
-    console.error('route-options:', error);
-    return json({ error: 'Live traffic routing is unavailable right now.' }, 502);
+    console.error('[route-options] failed:', error instanceof Error ? error.message : error);
+    return json({ error: 'Live traffic routing is unavailable right now.', code: 'routing_upstream_failed', detail: error instanceof Error ? error.message : String(error) }, 502);
   }
 });

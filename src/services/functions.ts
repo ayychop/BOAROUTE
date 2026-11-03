@@ -6,19 +6,6 @@ import { estimateRouteOptions } from '@/lib/route-estimate';
 import { isSupabaseConfigured, supabase } from '@/lib/supabaseClient';
 import type { LatLng } from '@/lib/types';
 
-/** Turns an Edge Function failure into a human sentence. */
-async function functionError(error: unknown, fallback: string): Promise<Error> {
-  if (error instanceof FunctionsHttpError) {
-    try {
-      const body = await error.context.json();
-      if (body?.error) return new Error(String(body.error));
-    } catch {
-      // fall through
-    }
-  }
-  return new Error(fallback);
-}
-
 export interface RouteOptionsResponse {
   result: RouteOptionsResult;
   /** Why live traffic was not used, when falling back to an estimate. */
@@ -29,10 +16,16 @@ export interface RouteOptionsResponse {
 export async function fetchRouteOptions(points: LatLng[]): Promise<RouteOptionsResponse> {
   try {
     const { data, error } = await supabase.functions.invoke<RouteOptionsResult>('route-options', { body: { points } });
-    if (error) throw await functionError(error, 'Live traffic routing is unavailable right now.');
+    if (error) {
+      // Logs the exact HTTP status, code and detail: look for "[route-options] HTTP" in the console.
+      const info = await describeFunctionError('route-options', error);
+      // The server's detail (for example Google's exact refusal) is the useful part, so it leads on screen.
+      throw new Error(info.detail ?? info.message);
+    }
     if (!data?.standard || !data?.motorway) throw new Error('Live traffic routing returned no routes.');
     return { result: data, liveError: null };
   } catch (e) {
+    console.log('[route-options] using the offline estimate because:', e instanceof Error ? e.message : e);
     return { result: estimateRouteOptions(points), liveError: e instanceof Error ? e.message : 'Live traffic unavailable' };
   }
 }
@@ -42,7 +35,7 @@ export async function fetchRouteOptions(points: LatLng[]): Promise<RouteOptionsR
  * Covers our own `{ error, code }` bodies, the Supabase gateway's
  * `{ code, message }` (404 not deployed, 401 bad JWT) and network failures.
  */
-export async function describeFunctionError(name: string, error: unknown): Promise<{ status: number | null; code: string; message: string }> {
+export async function describeFunctionError(name: string, error: unknown): Promise<{ status: number | null; code: string; message: string; detail?: string }> {
   if (error instanceof FunctionsHttpError) {
     const res = error.context as Response;
     const status = res?.status ?? null;
@@ -57,7 +50,7 @@ export async function describeFunctionError(name: string, error: unknown): Promi
     console.log(`[${name}] HTTP ${status}`, { code, serverMessage, detail: body?.detail ?? null });
     if (status === 404) return { status, code, message: `The ${name} function is not deployed on this Supabase project (404). Deploy it with: npx supabase functions deploy ${name}` };
     if (status === 401) return { status, code, message: serverMessage && code !== 'unauthorized' ? `Not authorised (401): ${serverMessage}. Sign out and back in.` : 'Your session has expired (401). Sign out and back in, then try again.' };
-    return { status, code, message: serverMessage || `The ${name} function failed (HTTP ${status}).` };
+    return { status, code, message: serverMessage || `The ${name} function failed (HTTP ${status}).`, ...(typeof body?.detail === 'string' && body.detail ? { detail: body.detail } : null) };
   }
   if (error instanceof FunctionsRelayError) {
     console.log(`[${name}] relay error`, error.message);

@@ -551,3 +551,57 @@ export function routesApiToGoogle(route: RoutesApiRoute): GoogleRoute {
     }),
   };
 }
+
+// ---------------------------------------------------------------------------
+// Reading Google Routes API refusals, so the function logs say exactly why.
+
+/** Google's error envelope: { error: { code, status, message, details: [{ reason, metadata }] } }. */
+export interface GoogleErrorBody {
+  error?: {
+    code?: number;
+    status?: string;
+    message?: string;
+    details?: { reason?: string; domain?: string; metadata?: Record<string, string> }[];
+  };
+}
+
+/** What each Google refusal means for this project, so the logs say what to fix. */
+export function googleHint(httpStatus: number, status: string | null, reason: string | null): string | null {
+  switch (reason) {
+    case 'SERVICE_DISABLED':
+      return 'The Routes API is not enabled in the Google Cloud project that owns this key. Enable "Routes API" there.';
+    case 'API_KEY_SERVICE_BLOCKED':
+      return 'This key has an API restriction that does not include "Routes API". Add it under the key\'s API restrictions.';
+    case 'API_KEY_ANDROID_APP_BLOCKED':
+    case 'API_KEY_IOS_APP_BLOCKED':
+    case 'API_KEY_HTTP_REFERRER_BLOCKED':
+      return 'This key is restricted to apps or websites, so a server cannot use it. The Supabase secret needs its own server key restricted to the Routes API only, not the Android Maps key.';
+    case 'API_KEY_IP_ADDRESS_BLOCKED':
+      return 'This key is restricted to certain IP addresses and Supabase is not one of them. Remove the IP restriction on the server key.';
+    case 'API_KEY_INVALID':
+      return 'Google does not recognise this key. The secret value is wrong, truncated or was deleted. Paste the current key again.';
+    case 'BILLING_DISABLED':
+      return 'Billing is not enabled on the Google Cloud project that owns this key.';
+  }
+  if (httpStatus === 429 || status === 'RESOURCE_EXHAUSTED') return 'Quota or rate limit reached on the Routes API.';
+  if (httpStatus === 403) return 'Google refused the key (403). Check the key restrictions and that Routes API is enabled.';
+  if (httpStatus === 400 && status === 'INVALID_ARGUMENT') return 'Google rejected the request or the key as invalid (400).';
+  return null;
+}
+
+/** Pulls the exact reason out of Google's error body. Contains no secrets. */
+export function describeGoogleError(httpStatus: number, body: GoogleErrorBody | null) {
+  const e = body?.error;
+  const detail = e?.details?.find((d) => d.reason);
+  const reason = detail?.reason ?? null;
+  const status = e?.status ?? null;
+  return {
+    httpStatus,
+    googleStatus: status,
+    reason,
+    message: e?.message ?? null,
+    service: detail?.metadata?.service ?? null,
+    keyProject: detail?.metadata?.consumer ?? null,
+    hint: googleHint(httpStatus, status, reason),
+  };
+}
