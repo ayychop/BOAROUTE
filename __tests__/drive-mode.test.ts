@@ -1,4 +1,4 @@
-import { ARRIVED_M, NO_STORES_MESSAGE, NO_STORES_TITLE, burnInOffset, clockButtonState, clockTapAction, formatDistance, metresBetween, nearestStores, pickableStores } from '../src/lib/drive-mode';
+import { ARRIVED_M, BURN_IN_RANGE, CREST_BOX_RATIO, CREST_GAP, CREST_MIN_LOGO, CREST_TEXT_BLOCK, NO_STORES_MESSAGE, NO_STORES_TITLE, burnInOffset, clockButtonState, clockTapAction, crestLogoSize, formatDistance, metresBetween, nearestStores, pickableStores } from '../src/lib/drive-mode';
 import { MIN_VISIT_MS } from '../src/lib/visit-timer';
 
 const startedAt = new Date(2026, 9, 29, 10, 0).toISOString();
@@ -143,5 +143,42 @@ describe('burn-in drift', () => {
       seen.add(`${o.x},${o.y}`);
     }
     expect(seen.size).toBeGreaterThan(20);
+  });
+});
+
+describe('screensaver crest never collides with the dock', () => {
+  /** Total height the crest block needs, plus the drift either way and a clear gap, at a given logo size. */
+  const needed = (logo: number) => logo * CREST_BOX_RATIO + CREST_TEXT_BLOCK + 2 * (BURN_IN_RANGE + CREST_GAP);
+
+  it('fits the whole block (crest, time, date) in the space the dock leaves, at every realistic height', () => {
+    for (let cell = 330; cell <= 900; cell += 10) {
+      const logo = crestLogoSize(cell, 300);
+      expect(needed(logo)).toBeLessThanOrEqual(cell + 1);
+    }
+  });
+
+  it('is the bug from the phone: the old sizing overflowed, the new one does not', () => {
+    // A phone about 800 tall once the dock (three-line chips, Clock In, six apps) is placed:
+    // the crest cell is only about 360. The old size ignored that and needed far more.
+    const cell = 360;
+    const oldLogo = Math.round(Math.min(393 * 0.6, 800 * 0.33, 300));
+    expect(needed(oldLogo)).toBeGreaterThan(cell);
+    expect(needed(crestLogoSize(cell, 300))).toBeLessThanOrEqual(cell);
+    // Even at the largest drift the date stays clear of the chips: at least CREST_GAP points.
+    const logo = crestLogoSize(cell, 300);
+    const free = cell - (logo * CREST_BOX_RATIO + CREST_TEXT_BLOCK);
+    expect(free / 2 - BURN_IN_RANGE).toBeGreaterThanOrEqual(CREST_GAP);
+  });
+
+  it('grows with the space, up to the wanted maximum, and never below a readable minimum', () => {
+    expect(crestLogoSize(900, 300)).toBe(300);
+    expect(crestLogoSize(600, 300)).toBeGreaterThan(crestLogoSize(450, 300));
+    expect(crestLogoSize(10, 300)).toBe(CREST_MIN_LOGO);
+    expect(crestLogoSize(500, 120)).toBe(120);
+  });
+
+  it('is sensible before the space has been measured', () => {
+    expect(crestLogoSize(0, 300)).toBeGreaterThan(CREST_MIN_LOGO);
+    expect(crestLogoSize(0, 100)).toBe(100);
   });
 });

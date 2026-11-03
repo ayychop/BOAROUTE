@@ -12,11 +12,8 @@ import { Txt } from '@/components/Txt';
 import { useNow } from '@/hooks/useNow';
 import { deletePromotion, getPromotion, savePromotion } from '@/hooks/usePromotions';
 import { formatDateTime } from '@/lib/format';
-import { DESCRIPTION_MAX, TITLE_MAX, reminderTime, validatePromotion } from '@/lib/promotions';
+import { BRAND_MAX, DESCRIPTION_MAX, PROMOTION_BRANDS, TITLE_MAX, brandOf, reminderTime, validatePromotion } from '@/lib/promotions';
 import { NoirScope, useTheme } from '@/theme/ThemeProvider';
-
-/** Quick starts for the deals the team tracks most. */
-const BRANDS = ['EE', 'O2', 'Tesco', 'Vodafone', 'Three', 'Sky'];
 
 /** A week from now at 18:00: a sensible end for most offers, and a reminder that lands in the evening. */
 function defaultExpiry(): Date {
@@ -26,10 +23,12 @@ function defaultExpiry(): Date {
   return d;
 }
 
-function EditForm({ id }: { id?: string }) {
+function EditForm({ id, brand: startBrand }: { id?: string; brand?: string }) {
   const { palette } = useTheme();
   const existing = getPromotion(id);
   const [title, setTitle] = useState(existing?.title ?? '');
+  // The brand is only a label for grouping: the same one can be used on as many deals as you like.
+  const [brand, setBrand] = useState(existing ? (brandOf(existing) ?? '') : (startBrand ?? ''));
   const [description, setDescription] = useState(existing?.description ?? '');
   const [expires, setExpires] = useState<Date>(() => (existing ? new Date(existing.expiresAt) : defaultExpiry()));
   const [busy, setBusy] = useState(false);
@@ -67,7 +66,7 @@ function EditForm({ id }: { id?: string }) {
   const remindAt = reminderTime(expires.getTime(), nowMs);
 
   const save = async () => {
-    const input = { title, description, expiresAt: expires.getTime() };
+    const input = { title, brand, description, expiresAt: expires.getTime() };
     const problem = validatePromotion(input);
     setError(problem);
     if (problem) return;
@@ -108,13 +107,27 @@ function EditForm({ id }: { id?: string }) {
               Quick start
             </Txt>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-              {BRANDS.map((b) => (
-                <Chip key={b} label={b} tone="gold" active={title.trim() === b} onPress={() => setTitle(`${b} `)} />
+              {PROMOTION_BRANDS.map((b) => (
+                <Chip
+                  key={b}
+                  label={b}
+                  tone="gold"
+                  active={brand.trim().toLowerCase() === b.toLowerCase()}
+                  onPress={() => {
+                    setBrand(b);
+                    // Start the title with the brand, but never overwrite one already being typed.
+                    setTitle((t) => (t.trim() === '' || PROMOTION_BRANDS.some((x) => x === t.trim()) ? `${b} ` : t));
+                  }}
+                />
               ))}
             </View>
+            <Txt variant="caption" tone="faint" style={{ marginTop: 8 }}>
+              Add as many deals for one brand as you like.
+            </Txt>
           </View>
         ) : null}
 
+        <Field label="Brand" hint="Optional. Groups your deals, and any number can share one" icon="storefront-outline" value={brand} onChangeText={setBrand} placeholder="e.g. EE, Tesco, Currys" maxLength={BRAND_MAX} autoCapitalize="words" returnKeyType="next" />
         <Field label="Title" icon="pricetag-outline" value={title} onChangeText={setTitle} placeholder="e.g. EE upgrade offer" maxLength={TITLE_MAX} autoCapitalize="sentences" returnKeyType="next" />
         <Field label="Description" value={description} onChangeText={setDescription} multiline placeholder="What the deal is, any code or store it applies to" maxLength={DESCRIPTION_MAX} autoCapitalize="sentences" />
 
@@ -145,12 +158,12 @@ function EditForm({ id }: { id?: string }) {
   );
 }
 
-/** Add or edit a promotion (`?id=` edits). Always black and gold. */
+/** Add or edit a promotion (`?id=` edits; `?brand=` starts a new one for that brand). Always black and gold. */
 export default function PromotionEdit() {
-  const { id } = useLocalSearchParams<{ id?: string }>();
+  const { id, brand } = useLocalSearchParams<{ id?: string; brand?: string }>();
   return (
     <NoirScope>
-      <EditForm id={id} />
+      <EditForm id={id} brand={brand} />
     </NoirScope>
   );
 }

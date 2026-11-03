@@ -1,8 +1,9 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { router } from 'expo-router';
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Alert, Pressable, StyleSheet, View } from 'react-native';
+import { Chip } from '@/components/controls';
 import { GlassCard } from '@/components/GlassCard';
 import { EmptyState } from '@/components/misc';
 import { NeonButton } from '@/components/NeonButton';
@@ -13,7 +14,7 @@ import { Txt } from '@/components/Txt';
 import { deletePromotion, getAllPromotions, updateReminderIds, usePromotions } from '@/hooks/usePromotions';
 import { useNow } from '@/hooks/useNow';
 import { formatDateTime } from '@/lib/format';
-import { countdown, promotionsSummary, reminderTime, splitPromotions, type Promotion } from '@/lib/promotions';
+import { brandOf, countdown, filterByBrand, promotionBrands, promotionsSummary, reminderTime, splitPromotions, type Promotion } from '@/lib/promotions';
 import { syncPromotionReminders } from '@/services/promotion-reminders';
 import { NoirScope, useTheme } from '@/theme/ThemeProvider';
 
@@ -27,6 +28,7 @@ function monogram(title: string): string {
 function PromotionCard({ promo, now, index }: { promo: Promotion; now: number; index: number }) {
   const { palette } = useTheme();
   const c = countdown(promo.expiresAt, now);
+  const brand = brandOf(promo);
   const hasReminder = !!promo.reminderId && reminderTime(promo.expiresAt, now) !== null;
   const confirmDelete = () =>
     Alert.alert('Delete this promotion?', promo.title, [
@@ -53,10 +55,15 @@ function PromotionCard({ promo, now, index }: { promo: Promotion; now: number; i
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
         <View style={{ width: 48, height: 48, borderRadius: 24, flexShrink: 0, alignItems: 'center', justifyContent: 'center', borderWidth: 1.5, borderColor: c.expired ? palette.border : palette.borderStrong, backgroundColor: 'rgba(205,169,96,0.08)' }}>
           <Txt variant="heading" style={{ color: c.expired ? palette.textFaint : palette.gold, letterSpacing: 1 }}>
-            {monogram(promo.title)}
+            {monogram(brandOf(promo) ?? promo.title)}
           </Txt>
         </View>
         <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+          {brand && !promo.title.toLowerCase().startsWith(brand.toLowerCase()) ? (
+            <Txt variant="label" tone="gold" numberOfLines={1}>
+              {brand}
+            </Txt>
+          ) : null}
           <Txt variant="strong" numberOfLines={1}>
             {promo.title}
           </Txt>
@@ -123,7 +130,15 @@ function Summary({ list, now }: { list: Promotion[]; now: number }) {
 function PromotionsBody() {
   const list = usePromotions();
   const now = useNow(60_000);
-  const { active, expired } = useMemo(() => splitPromotions(list, now), [list, now]);
+  // Brand filter: any number of deals can share a brand, so the list can be narrowed to one brand's deals.
+  const [brandPick, setBrandPick] = useState<string | null>(null);
+  const brands = useMemo(() => promotionBrands(list), [list]);
+  const brandFilter = brandPick && brands.some((b) => b.key === brandPick) ? brandPick : null;
+  const shown = useMemo(() => filterByBrand(list, brandFilter), [list, brandFilter]);
+  const { active, expired } = useMemo(() => splitPromotions(shown, now), [shown, now]);
+  const filterBrandName = brands.find((b) => b.key === brandFilter)?.brand;
+  const addParams = filterBrandName ? { brand: filterBrandName } : undefined;
+  const addDeal = () => router.push({ pathname: '/promotion-edit', params: addParams });
 
   // Make the phone's reminders match the list: it survives a cleared notification, an edit made elsewhere, or a permission granted since.
   useEffect(() => {
@@ -134,7 +149,7 @@ function PromotionsBody() {
     };
   }, []);
 
-  const addButton = <IconButton icon="add" tone="gold" label="Add a promotion" size={44} onPress={() => router.push('/promotion-edit')} />;
+  const addButton = <IconButton icon="add" tone="gold" label="Add a promotion" size={44} onPress={addDeal} />;
 
   return (
     <Screen back kicker="Deals tracker" title="Promotions" right={addButton}>
@@ -145,8 +160,16 @@ function PromotionsBody() {
             icon="pricetags-outline"
             title="No promotions yet"
             body="Note down an EE, O2 or Tesco deal with the day it ends. We count down for you and remind you 24 hours before it expires."
-            action={<NeonButton label="Add a promotion" icon="add" variant="gold" onPress={() => router.push('/promotion-edit')} />}
+            action={<NeonButton label="Add a promotion" icon="add" variant="gold" onPress={addDeal} />}
           />
+        ) : null}
+        {brands.length > 0 ? (
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }} accessibilityLabel="Filter by brand">
+            <Chip label={`All · ${list.length}`} tone="gold" active={!brandFilter} onPress={() => setBrandPick(null)} />
+            {brands.map((b) => (
+              <Chip key={b.key} label={`${b.brand} · ${b.count}`} tone="gold" active={brandFilter === b.key} onPress={() => setBrandPick(brandFilter === b.key ? null : b.key)} />
+            ))}
+          </View>
         ) : null}
       </View>
 
@@ -191,7 +214,7 @@ function PromotionsBody() {
       ) : null}
 
       {list.length > 0 ? (
-        <NeonButton label="Add a promotion" icon="add" variant="gold" size="lg" full style={{ marginTop: 22 }} onPress={() => router.push('/promotion-edit')} />
+        <NeonButton label={filterBrandName ? `Add another ${filterBrandName} deal` : 'Add a promotion'} icon="add" variant="gold" size="lg" full style={{ marginTop: 22 }} onPress={addDeal} />
       ) : null}
     </Screen>
   );

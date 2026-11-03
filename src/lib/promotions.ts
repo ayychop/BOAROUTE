@@ -7,6 +7,11 @@
 export interface Promotion {
   id: string;
   title: string;
+  /**
+   * Who the deal is with ("EE", "Tesco"). Optional and NOT unique: you can keep as many deals
+   * for one brand as you like (three EE offers, two Tesco ones). It only groups the list.
+   */
+  brand: string | null;
   description: string;
   /** When the deal ends (epoch ms). */
   expiresAt: number;
@@ -16,8 +21,16 @@ export interface Promotion {
 }
 
 export const PROMOTIONS_PREF = 'promotions.list';
-export const MAX_PROMOTIONS = 100;
+/**
+ * A safety ceiling, far above real use (it is a hand-kept list of offers). It is never hit by
+ * brand: only the total counts, and finished deals make room before anything live is refused.
+ */
+export const MAX_PROMOTIONS = 1000;
 export const TITLE_MAX = 80;
+export const BRAND_MAX = 30;
+
+/** Quick-start brands in the form, and the names the list recognises in older deals' titles. */
+export const PROMOTION_BRANDS = ['EE', 'O2', 'Tesco', 'Vodafone', 'Three', 'Sky'] as const;
 export const DESCRIPTION_MAX = 400;
 
 const SECOND = 1000;
@@ -51,6 +64,7 @@ export function parsePromotions(raw: string | null | undefined): Promotion[] {
     out.push({
       id: v.id,
       title: v.title.trim().slice(0, TITLE_MAX),
+      brand: typeof v.brand === 'string' && v.brand.trim() ? v.brand.replace(/\s+/g, ' ').trim().slice(0, BRAND_MAX) : null,
       description: typeof v.description === 'string' ? v.description.trim().slice(0, DESCRIPTION_MAX) : '',
       expiresAt: v.expiresAt,
       createdAt: finite(v.createdAt) ? v.createdAt : 0,
@@ -71,6 +85,8 @@ export function newPromotionId(now = Date.now(), random: () => number = Math.ran
 
 export interface PromotionInput {
   title: string;
+  /** Optional. Any number of deals may share one. */
+  brand?: string | null;
   description: string;
   expiresAt: number;
 }
@@ -79,17 +95,43 @@ export interface PromotionInput {
 export function validatePromotion(input: PromotionInput, now = Date.now()): string | null {
   if (!input.title.trim()) return 'Give the deal a title.';
   if (input.title.trim().length > TITLE_MAX) return `Keep the title under ${TITLE_MAX} characters.`;
+  if ((input.brand ?? '').trim().length > BRAND_MAX) return `Keep the brand under ${BRAND_MAX} characters.`;
   if (input.description.trim().length > DESCRIPTION_MAX) return `Keep the description under ${DESCRIPTION_MAX} characters.`;
   if (!finite(input.expiresAt)) return 'Pick when the deal ends.';
   if (input.expiresAt <= now) return 'Pick an end date in the future.';
   return null;
 }
 
-/** Adds the promotion, or replaces the one with the same id. New ones go first. */
-export function upsertPromotion(list: Promotion[], promo: Promotion): Promotion[] {
+/** Cleans a typed brand: one space between words, no edges, within the limit; null when empty. */
+export function cleanBrand(brand: string | null | undefined): string | null {
+  const b = (brand ?? '').replace(/\s+/g, ' ').trim().slice(0, BRAND_MAX);
+  return b || null;
+}
+
+/** Whether a new deal can be saved: there is space, or a finished deal that can make some. */
+export function hasRoomForPromotion(list: Promotion[], now = Date.now()): boolean {
+  return list.length < MAX_PROMOTIONS || list.some((p) => isExpired(p, now));
+}
+
+/**
+ * Adds the promotion, or replaces the one with the same id. New ones go first. Brand plays no
+ * part: two deals with the same brand, or even the same title, are two deals. Only the id
+ * identifies one. If the list is over its ceiling, finished deals (oldest ended first) go
+ * before anything else, and a live deal is never dropped.
+ */
+export function upsertPromotion(list: Promotion[], promo: Promotion, now = Date.now()): Promotion[] {
   const exists = list.some((p) => p.id === promo.id);
   const next = exists ? list.map((p) => (p.id === promo.id ? promo : p)) : [promo, ...list];
-  return next.slice(0, MAX_PROMOTIONS);
+  const excess = next.length - MAX_PROMOTIONS;
+  if (excess <= 0) return next;
+  const drop = new Set(
+    next
+      .filter((p) => p.id !== promo.id && isExpired(p, now))
+      .sort((a, b) => a.expiresAt - b.expiresAt)
+      .slice(0, excess)
+      .map((p) => p.id),
+  );
+  return next.filter((p) => !drop.has(p.id));
 }
 
 export function removePromotion(list: Promotion[], id: string): Promotion[] {
@@ -105,6 +147,45 @@ export function splitPromotions(list: Promotion[], now: number): { active: Promo
   const active = list.filter((p) => !isExpired(p, now)).sort((a, b) => a.expiresAt - b.expiresAt);
   const expired = list.filter((p) => isExpired(p, now)).sort((a, b) => b.expiresAt - a.expiresAt);
   return { active, expired };
+}
+
+const BRAND_WORDS = PROMOTION_BRANDS.map((b) => ({ brand: b as string, re: new RegExp(`(^|[^A-Za-z0-9])${b}([^A-Za-z0-9]|$)`, 'i') }));
+
+/**
+ * The brand a deal belongs to: the one set on it, otherwise one of the quick-start brands
+ * named in its title (so deals saved before brands existed still group), otherwise none.
+ */
+export function brandOf(p: Pick<Promotion, 'title' | 'brand'>): string | null {
+  if (p.brand) return p.brand;
+  return BRAND_WORDS.find((b) => b.re.test(p.title))?.brand ?? null;
+}
+
+/** Brands compare without caring about case or spacing, so "ee" and "EE " are one brand. */
+export function brandKey(brand: string): string {
+  return brand.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+/** Each brand in the list with how many deals it has, most deals first. Deals with no brand are not listed. */
+export function promotionBrands(list: Promotion[]): { brand: string; key: string; count: number }[] {
+  const byKey = new Map<string, { brand: string; key: string; count: number }>();
+  for (const p of list) {
+    const brand = brandOf(p);
+    if (!brand) continue;
+    const key = brandKey(brand);
+    const hit = byKey.get(key);
+    if (hit) hit.count++;
+    else byKey.set(key, { brand, key, count: 1 });
+  }
+  return [...byKey.values()].sort((a, b) => b.count - a.count || a.brand.localeCompare(b.brand, 'en', { sensitivity: 'base' }));
+}
+
+/** Just one brand's deals (every one of them), or the whole list when no brand is chosen. */
+export function filterByBrand(list: Promotion[], key: string | null): Promotion[] {
+  if (!key) return list;
+  return list.filter((p) => {
+    const b = brandOf(p);
+    return b != null && brandKey(b) === key;
+  });
 }
 
 /** When the "ends tomorrow" reminder should fire, or null when that moment has already passed. */

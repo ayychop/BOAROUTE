@@ -17,7 +17,7 @@ function subscribe(l: () => void) {
 
 /**
  * Switches one app on or off for the Screen Saver and Home. Returns what happened:
- * "full" means all four places were taken and nothing changed.
+ * "full" means every place was taken and nothing changed.
  */
 export function toggleShortcutApp(app: ShortcutApp): 'added' | 'removed' | 'full' {
   const before = read();
@@ -28,7 +28,7 @@ export function toggleShortcutApp(app: ShortcutApp): 'added' | 'removed' | 'full
   return isShortcutSelected(current, app) ? 'added' : 'removed';
 }
 
-/** The apps chosen for the Screen Saver and Home (up to four), in the order picked, kept on the device. */
+/** The apps chosen for the Screen Saver and Home (up to six), in the order picked, kept on the device. */
 export function useShortcutSelection(): ShortcutApp[] {
   return useSyncExternalStore(subscribe, read, read);
 }

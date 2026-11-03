@@ -180,7 +180,7 @@ describe('screensaver', () => {
   });
 
   it('uses your chosen apps instead of a fixed three', () => {
-    expect(saver).toContain('<AppShortcutBar dark centered max={4}');
+    expect(saver).toContain('<AppShortcutBar dark centered max={MAX_SHORTCUTS}');
     expect(saver).not.toMatch(/openSpotify|openEmail/);
   });
 
@@ -216,12 +216,38 @@ describe('screensaver', () => {
   });
 });
 
+describe('screensaver spacing', () => {
+  const saver = read('src/app/drive-mode.tsx');
+
+  it('sizes the logo from the space the dock really leaves, so the date and time are never covered', () => {
+    expect(saver).toContain('crestLogoSize(crestCellH, logoCap)');
+    expect(saver).toMatch(/onLayout=\{\(e\) => \{[\s\S]*setCrestCellH/);
+    // The old guess from screen height alone is gone.
+    expect(saver).not.toMatch(/height \* 0\.33/);
+  });
+
+  it('keeps the clock and date at the sizes the layout maths assumes, whatever the system font size', () => {
+    expect(saver).toMatch(/clock: \{[^}]*lineHeight: 66/);
+    expect(saver).toMatch(/date: \{[^}]*lineHeight: 14/);
+    expect(saver).toMatch(/divider: \{[^}]*marginTop: 6, marginBottom: 14/);
+    expect(saver).toMatch(/styles\.clock\} align="center" accessibilityRole="header" maxFontSizeMultiplier=\{1\}/);
+    expect(saver).toMatch(/styles\.date\} maxFontSizeMultiplier=\{1\}/);
+    // 21 divider + 66 time + 18 date (4 above, 14 line) fit inside the reserved block.
+    const { CREST_TEXT_BLOCK } = require('../src/lib/drive-mode');
+    expect(CREST_TEXT_BLOCK).toBeGreaterThanOrEqual(21 + 66 + 18);
+  });
+
+  it('adds breathing room above the dock', () => {
+    expect(saver).toMatch(/dock: \{[^}]*marginTop: 12/);
+  });
+});
+
 describe('screensaver apps settings', () => {
   const screen = read('src/app/screensaver-apps.tsx');
   const kotlin = read('modules/boaroute-drive/android/src/main/java/expo/modules/boaroutedrive/BoaRouteDriveModule.kt');
   const index = read('modules/boaroute-drive/index.ts');
 
-  it('is called Screensaver Apps, lists installed apps, and caps the choice at four', () => {
+  it('is called Screensaver Apps, lists installed apps, and caps the choice at the shortcut limit', () => {
     expect(screen).toContain('title="Screensaver Apps"');
     expect(screen).toContain('loadInstalledApps()');
     expect(screen).toContain('MAX_SHORTCUTS');
@@ -281,5 +307,41 @@ describe('new screens are wired in', () => {
     expect(svc).toContain('SchedulableTriggerInputTypes.DATE');
     expect(svc).toContain('reminderTime(promo.expiresAt, now)');
     expect(read('src/lib/promotions.ts')).toMatch(/REMINDER_LEAD_MS = DAY/);
+  });
+});
+
+describe('six apps on the screensaver', () => {
+  it('lets the bar lay itself out from its real width, with no scrolling strip', () => {
+    const bar = read('src/components/AppShortcutBar.tsx');
+    expect(bar).toContain('shortcutLayout(apps.length');
+    expect(bar).toContain('onLayout={onLayout}');
+    expect(bar).not.toContain('ScrollView');
+    // Measures an outer box that does not depend on its own content (no feedback loop).
+    expect(bar).toMatch(/width: '100%'[^}]*opacity: measured/);
+  });
+
+  it('shows six slots in settings', () => {
+    expect(read('src/app/screensaver-apps.tsx')).toContain('Array.from({ length: MAX_SHORTCUTS }');
+  });
+});
+
+describe('promotions: any number of deals per brand', () => {
+  it('has no per-brand or per-title check anywhere in the save path', () => {
+    const lib = read('src/lib/promotions.ts');
+    const hook = read('src/hooks/usePromotions.ts');
+    // The only thing that identifies a deal is its id.
+    expect(lib).toMatch(/const exists = list\.some\(\(p\) => p\.id === promo\.id\)/);
+    expect(hook).not.toMatch(/\.title ===|brand ===|\.some\(\(p\) => p\.(title|brand)/);
+    expect(hook).toContain('id: existing?.id ?? newPromotionId()');
+  });
+
+  it('offers a brand field, a brand filter and an add-another shortcut', () => {
+    const form = read('src/app/promotion-edit.tsx');
+    expect(form).toContain('label="Brand"');
+    expect(form).toContain('Add as many deals for one brand as you like.');
+    const list = read('src/app/promotions.tsx');
+    expect(list).toContain('promotionBrands(list)');
+    expect(list).toContain('filterByBrand(list, brandFilter)');
+    expect(list).toContain('Add another ${filterBrandName} deal');
   });
 });

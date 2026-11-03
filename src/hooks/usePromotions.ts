@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { getPref, setPref } from '@/lib/prefs';
-import { PROMOTIONS_PREF, newPromotionId, parsePromotions, removePromotion, serialisePromotions, upsertPromotion, type Promotion, type PromotionInput } from '@/lib/promotions';
+import { PROMOTIONS_PREF, cleanBrand, hasRoomForPromotion, newPromotionId, parsePromotions, removePromotion, serialisePromotions, upsertPromotion, type Promotion, type PromotionInput } from '@/lib/promotions';
 import { cancelPromotionReminder, schedulePromotionReminder } from '@/services/promotion-reminders';
 
 let current: Promotion[] | null = null;
@@ -43,10 +43,13 @@ export function getPromotion(id: string | undefined): Promotion | null {
  */
 export async function savePromotion(input: PromotionInput, id?: string): Promise<{ promotion: Promotion; reminderSet: boolean }> {
   const existing = id ? read().find((p) => p.id === id) ?? null : null;
+  if (!existing && !hasRoomForPromotion(read())) throw new Error('The promotions list is full. Delete some finished deals to add more.');
   if (existing?.reminderId) await cancelPromotionReminder(existing.reminderId);
   const base: Promotion = {
     id: existing?.id ?? newPromotionId(),
     title: input.title.trim(),
+    // Not unique: any number of deals can share a brand.
+    brand: cleanBrand(input.brand),
     description: input.description.trim(),
     expiresAt: input.expiresAt,
     createdAt: existing?.createdAt ?? Date.now(),

@@ -126,11 +126,37 @@ export function pickableStores<T extends { name: string; address: string; latitu
   });
 }
 
+/** How far the logo block may drift, in points, to spare the screen. */
+export const BURN_IN_RANGE = 18;
+
+/**
+ * Everything under the crest: its divider (21), the time (66) and the date (18), plus a
+ * little slack. Keep in step with the styles in drive-mode.tsx (a test checks it).
+ */
+export const CREST_TEXT_BLOCK = 108;
+/** The crest component is this many times its logo size tall. */
+export const CREST_BOX_RATIO = 1.2;
+/** Breathing room kept between the date and the dock (and the top bar), on top of the drift. */
+export const CREST_GAP = 14;
+export const CREST_MIN_LOGO = 72;
+
+/**
+ * The biggest logo that lets the whole block (crest, time and date) fit in the space the
+ * dock leaves, with room to drift and a clear gap above the dock. `cap` is the largest
+ * size wanted. Before the space is measured (0) it returns a safe middling size.
+ */
+export function crestLogoSize(cellHeight: number, cap: number): number {
+  if (!(cellHeight > 0)) return Math.min(cap, 150);
+  const free = cellHeight - CREST_TEXT_BLOCK - 2 * (BURN_IN_RANGE + CREST_GAP);
+  // Rounded down, never up, so the block can only be a hair smaller than the space, never bigger.
+  return Math.floor(Math.max(CREST_MIN_LOGO, Math.min(cap, free / CREST_BOX_RATIO)));
+}
+
 /**
  * Slow drift for the logo so a phone left on the dash all day never burns
  * the same pixels in. Returns an offset in points for a given minute.
  */
-export function burnInOffset(minute: number, range = 18): { x: number; y: number } {
+export function burnInOffset(minute: number, range = BURN_IN_RANGE): { x: number; y: number } {
   const t = minute / 7;
   return { x: Math.round(Math.sin(t) * range), y: Math.round(Math.cos(t * 1.3) * range) };
 }

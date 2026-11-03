@@ -15,7 +15,8 @@ import { Txt } from '@/components/Txt';
 import { VisitLimitModal } from '@/components/VisitLimitModal';
 import { useHere } from '@/hooks/useHere';
 import { useNow } from '@/hooks/useNow';
-import { ARRIVED_M, NO_STORES_MESSAGE, NO_STORES_TITLE, burnInOffset, clockButtonState, clockTapAction, formatDistance, nearestStores } from '@/lib/drive-mode';
+import { MAX_SHORTCUTS } from '@/lib/app-shortcuts';
+import { ARRIVED_M, NO_STORES_MESSAGE, NO_STORES_TITLE, burnInOffset, clockButtonState, clockTapAction, crestLogoSize, formatDistance, nearestStores } from '@/lib/drive-mode';
 import { isVisitLimitError } from '@/lib/visit-limits';
 import { formatCountdown, formatDuration } from '@/lib/visit-timer';
 import { useData } from '@/providers/DataProvider';
@@ -47,6 +48,8 @@ export default function DriveMode() {
   const landscape = width > height;
   const now = useNow(1000);
   const here = useHere();
+  // Height of the space the crest block lives in (what the dock leaves), so the logo is sized to fit it.
+  const [crestCellH, setCrestCellH] = useState(0);
   const [busy, setBusy] = useState(false);
   const [limitOpen, setLimitOpen] = useState(false);
   const [alertsOn, setAlertsOn] = useState(isHazardWatchRunning());
@@ -129,7 +132,9 @@ export default function DriveMode() {
   const drift = burnInOffset(minute);
   const clock = new Date(now).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
   const dateLine = new Date(now).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
-  const logoSize = Math.round(landscape ? Math.min(height * 0.5, width * 0.28, 250) : Math.min(width * 0.6, height * 0.33, 300));
+  // The biggest logo wanted; crestLogoSize shrinks it until the logo, time and date all fit with a clear gap above the dock.
+  const logoCap = Math.round(landscape ? Math.min(height * 0.5, width * 0.28, 250) : Math.min(width * 0.6, 300));
+  const logoSize = crestLogoSize(crestCellH, logoCap);
   const dockWidth = Math.min(landscape ? width * 0.42 : width - 40, 460);
   const chipWidth = Math.min(Math.round(dockWidth * 0.6), 220);
 
@@ -137,10 +142,10 @@ export default function DriveMode() {
     <View style={[styles.crestZone, { transform: [{ translateX: drift.x }, { translateY: drift.y }] }]}>
       <Crest size={logoSize} />
       <LinearGradient colors={['rgba(232,207,148,0)', 'rgba(232,207,148,0.75)', 'rgba(232,207,148,0)']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={styles.divider} />
-      <Txt style={styles.clock} align="center" accessibilityRole="header">
+      <Txt style={styles.clock} align="center" accessibilityRole="header" maxFontSizeMultiplier={1}>
         {clock}
       </Txt>
-      <Txt variant="label" align="center" style={styles.date}>
+      <Txt variant="label" align="center" style={styles.date} maxFontSizeMultiplier={1}>
         {dateLine}
       </Txt>
     </View>
@@ -190,7 +195,7 @@ export default function DriveMode() {
         </ScrollView>
       )}
       <ClockCapsule state={state} busy={busy} onPress={onClock} />
-      <AppShortcutBar dark centered max={4} size={landscape ? 48 : 54} wazeTo={store?.latitude != null && store.longitude != null ? { lat: store.latitude, lng: store.longitude } : undefined} />
+      <AppShortcutBar dark centered max={MAX_SHORTCUTS} size={landscape ? 48 : 54} wazeTo={store?.latitude != null && store.longitude != null ? { lat: store.latitude, lng: store.longitude } : undefined} />
     </View>
   );
 
@@ -218,7 +223,15 @@ export default function DriveMode() {
         )}
       </View>
       <View style={[styles.body, landscape && { flexDirection: 'row' }]}>
-        <View style={styles.bodyCell}>{crest}</View>
+        <View
+          style={[styles.bodyCell, { opacity: crestCellH > 0 ? 1 : 0 }]}
+          onLayout={(e) => {
+            const h = Math.round(e.nativeEvent.layout.height);
+            setCrestCellH((prev) => (Math.abs(prev - h) > 1 ? h : prev));
+          }}
+        >
+          {crest}
+        </View>
         <View style={[styles.bodyCell, landscape ? { justifyContent: 'center' } : { flex: 0, justifyContent: 'flex-end' }]}>{dock}</View>
       </View>
       <VisitLimitModal open={limitOpen} onClose={() => setLimitOpen(false)} footnote="Your visits here unlock again on Monday." />
@@ -340,8 +353,8 @@ const styles = StyleSheet.create({
   crestZone: { alignItems: 'center', justifyContent: 'center' },
   divider: { width: 150, height: 1, marginTop: 6, marginBottom: 14 },
   clock: { color: INK, fontFamily: 'Manrope_300Light', fontSize: 58, lineHeight: 66, letterSpacing: 2, fontVariant: ['tabular-nums'] },
-  date: { color: GOLD, opacity: 0.82, marginTop: 4, letterSpacing: 3.5 },
-  dock: { alignItems: 'center', gap: 16 },
+  date: { color: GOLD, opacity: 0.82, marginTop: 4, lineHeight: 14, letterSpacing: 3.5 },
+  dock: { alignItems: 'center', gap: 16, marginTop: 12 },
   chipRow: { gap: 8, paddingHorizontal: 12, flexGrow: 1, justifyContent: 'center' },
   allChip: { width: 84, justifyContent: 'center', gap: 4 },
   storeChip: { alignItems: 'center', paddingHorizontal: 14, paddingVertical: 10, borderRadius: 16, borderWidth: 1, borderColor: 'rgba(255,255,255,0.12)', backgroundColor: 'rgba(255,255,255,0.03)' },

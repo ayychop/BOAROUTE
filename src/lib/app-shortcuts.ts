@@ -1,7 +1,7 @@
 import type { Ionicons } from '@expo/vector-icons';
 
 /**
- * The apps on the Screen Saver (and the Home row): up to four, chosen in
+ * The apps on the Screen Saver (and the Home row): up to six, chosen in
  * Me > Screensaver Apps from a list of common apps or from whatever is installed
  * on the phone (work apps such as MCS included). Pure data and selection logic;
  * launching is in services/app-shortcuts.
@@ -25,7 +25,7 @@ export interface ShortcutApp {
 }
 
 /** The most apps the Screen Saver has room for. */
-export const MAX_SHORTCUTS = 4;
+export const MAX_SHORTCUTS = 6;
 
 const GOLD = '#E8CF94';
 
@@ -127,7 +127,7 @@ function fromSaved(item: unknown): ShortcutApp | null {
 /**
  * The saved choice, in the order it was picked. Nothing saved means the defaults; a saved
  * empty list means "none". Unknown or damaged entries and repeats are dropped, and only
- * the first four are kept.
+ * the first six are kept.
  */
 export function parseShortcutSelection(raw: string | null | undefined): ShortcutApp[] {
   if (raw == null) return defaults();
@@ -154,11 +154,47 @@ export function shortcutsFull(selected: readonly ShortcutApp[]): boolean {
 
 /**
  * Switches one app on or off. Switching on appends it (the row keeps the order you picked);
- * when all four places are taken it changes nothing, and the caller tells the person to
+ * when every place is taken it changes nothing, and the caller tells the person to
  * remove one first.
  */
 export function toggleShortcut(selected: readonly ShortcutApp[], app: ShortcutApp): ShortcutApp[] {
   if (isShortcutSelected(selected, app)) return tidy(selected.filter((a) => a.id !== app.id));
   if (shortcutsFull(selected)) return tidy(selected);
   return tidy([...selected, app]);
+}
+
+// ---- Fitting the row ----------------------------------------------------------------------------
+
+/** Space between tiles. */
+export const SHORTCUT_GAP = 6;
+/** Narrower than this and a tile cannot hold a readable label, so a long row folds into a grid instead. */
+export const SHORTCUT_MIN_TILE = 50;
+/** Columns used when the row folds. */
+const GRID_COLUMNS = 3;
+
+export interface ShortcutLayout {
+  /** Tiles per row. */
+  columns: number;
+  /** Width of one tile (its icon circle plus label). */
+  tile: number;
+  /** Diameter of the icon circle. */
+  circle: number;
+}
+
+/**
+ * How to lay `count` tiles out in `width` points. Everything sits in one row when each tile
+ * stays comfortable (six fit on a normal phone); when it would be cramped (a narrow card, a
+ * small phone) the row folds into a grid of three columns instead of squeezing or scrolling.
+ * `preferred` is the largest icon circle wanted. Pure, so it can be tested.
+ */
+export function shortcutLayout(count: number, width: number, preferred: number): ShortcutLayout {
+  const maxTile = preferred + 16;
+  const n = Math.max(1, count);
+  const usable = Math.max(0, width);
+  const oneRow = Math.floor((usable - SHORTCUT_GAP * (n - 1)) / n);
+  const folds = n > GRID_COLUMNS && oneRow < SHORTCUT_MIN_TILE;
+  const columns = folds ? GRID_COLUMNS : n;
+  const fit = folds ? Math.floor((usable - SHORTCUT_GAP * (GRID_COLUMNS - 1)) / GRID_COLUMNS) : oneRow;
+  const tile = Math.max(40, Math.min(maxTile, fit));
+  return { columns, tile, circle: Math.max(32, Math.min(preferred, tile - 8)) };
 }

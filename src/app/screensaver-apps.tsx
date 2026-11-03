@@ -35,7 +35,8 @@ function catalogueHint(app: ShortcutApp): string {
 /** One place on the Screen Saver: the chosen app (tap to remove it) or an empty slot. */
 function Slot({ app, onRemove }: { app?: ShortcutApp; onRemove: (app: ShortcutApp) => void }) {
   const { palette } = useTheme();
-  const size = 56;
+  // Six share the card's width, so the circles are a little smaller than they were for four.
+  const size = 44;
   return (
     <View style={{ flex: 1, alignItems: 'center', gap: 7, minWidth: 0 }}>
       {app ? (
@@ -43,8 +44,8 @@ function Slot({ app, onRemove }: { app?: ShortcutApp; onRemove: (app: ShortcutAp
           <View style={{ width: size, height: size, borderRadius: size / 2, alignItems: 'center', justifyContent: 'center', borderWidth: 1.5, borderColor: palette.borderStrong, backgroundColor: palette.surface }}>
             <AppIcon app={app} size={Math.round(size * (app.custom ? 0.6 : 0.46))} />
           </View>
-          <View style={{ position: 'absolute', top: -3, right: -3, width: 20, height: 20, borderRadius: 10, alignItems: 'center', justifyContent: 'center', backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.borderStrong }}>
-            <Ionicons name="close" size={12} color={palette.textDim} />
+          <View style={{ position: 'absolute', top: -4, right: -4, width: 18, height: 18, borderRadius: 9, alignItems: 'center', justifyContent: 'center', backgroundColor: palette.surface, borderWidth: 1, borderColor: palette.borderStrong }}>
+            <Ionicons name="close" size={11} color={palette.textDim} />
           </View>
         </Pressable>
       ) : (
@@ -52,7 +53,7 @@ function Slot({ app, onRemove }: { app?: ShortcutApp; onRemove: (app: ShortcutAp
           <Ionicons name="add" size={20} color={palette.textFaint} />
         </View>
       )}
-      <Txt variant="caption" tone={app ? 'default' : 'faint'} align="center" numberOfLines={2} style={{ fontSize: 12, lineHeight: 15 }}>
+      <Txt variant="caption" tone={app ? 'default' : 'faint'} align="center" numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.85} style={{ fontSize: 11, lineHeight: 14 }}>
         {app ? app.label : 'Empty'}
       </Txt>
     </View>
@@ -87,7 +88,7 @@ function AppRow({ app, hint, on, disabled, first, onToggle }: { app: ShortcutApp
 }
 
 /**
- * Me > Screensaver Apps: choose the (up to) four apps on the Screen Saver and Home.
+ * Me > Screensaver Apps: choose the (up to) six apps on the Screen Saver and Home.
  * Pick from the common work apps, or from everything installed on the phone, which
  * is how an app we have never heard of (MCS) gets on the list.
  */
@@ -140,7 +141,7 @@ export default function ScreensaverApps() {
             {selected.length} of {MAX_SHORTCUTS}
           </Txt>
         </View>
-        <View style={{ flexDirection: 'row', gap: 8 }}>
+        <View style={{ flexDirection: 'row', gap: 6 }}>
           {Array.from({ length: MAX_SHORTCUTS }, (_, i) => (
             <Slot key={selected[i]?.id ?? `empty-${i}`} app={selected[i]} onRemove={toggle} />
           ))}

@@ -1,6 +1,5 @@
 import {
   DESCRIPTION_MAX,
-  MAX_PROMOTIONS,
   REMINDER_LEAD_MS,
   TITLE_MAX,
   countdown,
@@ -22,7 +21,7 @@ const H = 60 * M;
 const D = 24 * H;
 const NOW = new Date('2026-11-03T12:00:00Z').getTime();
 
-const promo = (id: string, expiresAt: number, extra: Partial<Promotion> = {}): Promotion => ({ id, title: `Deal ${id}`, description: '', expiresAt, createdAt: NOW - D, reminderId: null, ...extra });
+const promo = (id: string, expiresAt: number, extra: Partial<Promotion> = {}): Promotion => ({ id, title: `Deal ${id}`, brand: null, description: '', expiresAt, createdAt: NOW - D, reminderId: null, ...extra });
 
 describe('promotion countdown wording', () => {
   it.each([
@@ -105,12 +104,6 @@ describe('promotion list', () => {
     list = upsertPromotion(list, promo('a', NOW + 3 * D, { title: 'Renamed' }));
     expect(list.map((p) => p.title)).toEqual(['Deal b', 'Renamed']);
     expect(removePromotion(list, 'b').map((p) => p.id)).toEqual(['a']);
-  });
-
-  it('never grows past its cap', () => {
-    let list: Promotion[] = [];
-    for (let i = 0; i < MAX_PROMOTIONS + 5; i++) list = upsertPromotion(list, promo(`p${i}`, NOW + D));
-    expect(list).toHaveLength(MAX_PROMOTIONS);
   });
 
   it('round-trips through storage and drops damaged rows and duplicates', () => {
