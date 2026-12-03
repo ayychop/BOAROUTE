@@ -61,11 +61,95 @@ export interface PlanOptions {
   excludeIds?: string[];
   /** Pick the day's cluster around the start point instead of anywhere on the patch. */
   anchorNearStart?: boolean;
+  /**
+   * How the engine selects and orders today's stops.
+   * Defaults to 'targeted'. See PlanType for descriptions of each mode.
+   */
+  planType?: PlanType;
 }
 
 export const DEFAULT_MAX_STOPS = 6;
 export const MAX_STOPS_LIMIT = 8;
 export const DEFAULT_MINUTES_ON_SITE = 40;
+/** OTMs spend exactly 1 hour on site per store: no more, no less. */
+export const OTM_MINUTES_ON_SITE = 60;
+
+/**
+ * OTMs must visit at least this many stores every working day to keep their
+ * frequency and coverage targets on track. The route tab enforces this as a
+ * floor on `maxStops` and hides lower options from the picker.
+ */
+export const OTM_MIN_STOPS = 6;
+
+/**
+ * Returns the minimum stops floor for the given role. OTMs = 6, everyone else = 1.
+ * Pass `profile?.user_role` from AuthProvider.
+ */
+export function roleMinStops(userRole: string | null | undefined): number {
+  return userRole === 'OTM' ? OTM_MIN_STOPS : 1;
+}
+
+/** OMs spend 45 minutes at most in each store. */
+export const OM_MINUTES_ON_SITE = 45;
+
+/**
+ * Returns the minutes-on-site per store for the given role.
+ * OTMs = exactly 60 min. OMs = 45 min (their maximum). Anyone else = the app default (40 min).
+ */
+export function roleMinutesOnSite(userRole: string | null | undefined): number {
+  if (userRole === 'OTM') return OTM_MINUTES_ON_SITE;
+  if (userRole === 'OM') return OM_MINUTES_ON_SITE;
+  return DEFAULT_MINUTES_ON_SITE;
+}
+
+// ---------------------------------------------------------------------------
+// Plan types
+// ---------------------------------------------------------------------------
+
+/**
+ * How the route engine selects and orders today's stops.
+ *
+ * targeted  - default: hit owed visits in priority order.
+ * catchup   - back from leave or behind targets: wider patch, pushes to max stops.
+ * light     - half day / early finish / side appointment: tight cluster, max 4 stops.
+ * coverage  - relationship sweep: visits every store by recency, including those
+ *             already on target for the month.
+ */
+export type PlanType = 'targeted' | 'catchup' | 'light' | 'coverage';
+
+export interface PlanTypeMeta {
+  id: PlanType;
+  label: string;
+  hint: string;
+  icon: string;
+}
+
+export const PLAN_TYPES: PlanTypeMeta[] = [
+  {
+    id: 'targeted',
+    label: 'Targeted',
+    hint: 'Hit your owed visits this month in priority order.',
+    icon: 'flag',
+  },
+  {
+    id: 'catchup',
+    label: 'Catch-up',
+    hint: 'Back from leave or behind on targets. Wider patch, pushes to max stops.',
+    icon: 'trending-up',
+  },
+  {
+    id: 'light',
+    label: 'Light day',
+    hint: 'Half day, early finish, or side appointment. Tight cluster, up to 4 stops.',
+    icon: 'partly-sunny',
+  },
+  {
+    id: 'coverage',
+    label: 'Coverage',
+    hint: 'Relationship sweep. Visits all stores by recency, even those already on target.',
+    icon: 'map-outline',
+  },
+];
 
 const GRADE_WEIGHT = { A: 4, B: 3, C: 2, D: 1 } as const;
 const DAY_MS = 86_400_000;
@@ -184,19 +268,65 @@ export function planDayRoute<S extends RoutableStore>(
   start: LatLng,
   options: PlanOptions = {},
 ): DayPlan<S> {
-  const maxStops = Math.max(1, Math.min(MAX_STOPS_LIMIT, options.maxStops ?? DEFAULT_MAX_STOPS));
-  const minutesOnSite = options.minutesOnSite ?? DEFAULT_MINUTES_ON_SITE;
+  const planType = options.planType ?? 'targeted';
   const returnToStart = options.returnToStart ?? true;
-  const detourWeight = options.detourWeight ?? 0.08;
   const now = options.now ?? new Date();
   const end = options.end !== undefined ? options.end : returnToStart ? start : null;
   const excluded = new Set(options.excludeIds ?? []);
+  const minutesOnSite = options.minutesOnSite ?? DEFAULT_MINUTES_ON_SITE;
+
+  // Plan-type overrides: each mode adjusts the stop count ceiling and how
+  // eagerly the engine strays from the anchor cluster.
+  let maxStops = Math.max(1, Math.min(MAX_STOPS_LIMIT, options.maxStops ?? DEFAULT_MAX_STOPS));
+  let detourWeight = options.detourWeight ?? 0.08;
+
+  if (planType === 'catchup') {
+    // Willing to cover a wider patch and fill the whole day.
+    maxStops = MAX_STOPS_LIMIT;
+    detourWeight = options.detourWeight ?? 0.04;
+  } else if (planType === 'light') {
+    // Stay close to the start point; cap at 4 regardless of user preference.
+    maxStops = Math.min(maxStops, 4);
+    detourWeight = options.detourWeight ?? 0.18;
+  }
+  // targeted and coverage use the values above unchanged.
 
   const located = stores.filter(hasCoords);
   const unlocated = stores.filter((s) => !hasCoords(s));
-  // Stores that already met their monthly target never appear: computeDue only returns what is still owed.
-  const due = computeDue(located, tallies, targets, now);
-  const candidates = due.filter((d) => !excluded.has(d.store.id));
+
+  // allDue is populated by the non-coverage branch; used for dueCount/visitsRemaining in the return value.
+  let allDue: DueStore<S>[] = [];
+
+  // Coverage mode includes every store (even those on target), sorted by
+  // how long since the last visit so the stalest accounts come first.
+  let candidates: DueStore<S>[];
+  if (planType === 'coverage') {
+    const nowMs = now.getTime();
+    candidates = located
+      .filter((s) => !excluded.has(s.id))
+      .map((s): DueStore<S> => {
+        const tally = tallies[s.id];
+        const last = tally?.last ?? null;
+        const daysSinceLast = last ? Math.max(0, Math.floor((nowMs - new Date(last).getTime()) / DAY_MS)) : null;
+        const target = storeTarget(s, targets);
+        const done = tally?.count ?? 0;
+        // Priority is dominated by staleness; grade breaks ties.
+        const staleness = daysSinceLast ?? 999;
+        return {
+          store: s,
+          target,
+          done,
+          remaining: Math.max(0, target - done),
+          daysSinceLast,
+          priority: staleness + GRADE_WEIGHT[s.grade] * 2,
+        };
+      })
+      .sort((a, b) => b.priority - a.priority);
+  } else {
+    // Stores that already met their monthly target never appear: computeDue only returns what is still owed.
+    allDue = computeDue(located, tallies, targets, now);
+    candidates = allDue.filter((d) => !excluded.has(d.store.id));
+  }
 
   let chosen: DueStore<S>[] = [];
   if (candidates.length > 0) {
@@ -241,14 +371,17 @@ export function planDayRoute<S extends RoutableStore>(
     driveMinutes += returnLeg.minutes;
   }
 
+  // For coverage mode allDue is empty; derive owed-visit stats from candidates instead.
+  const dueSource = planType === 'coverage' ? candidates : allDue;
+
   return {
     stops,
     returnLeg,
     totalKm,
     driveMinutes,
     onSiteMinutes: stops.length * minutesOnSite,
-    dueCount: due.length,
-    visitsRemaining: due.reduce((a, d) => a + d.remaining, 0),
+    dueCount: dueSource.length,
+    visitsRemaining: dueSource.reduce((a, d) => a + d.remaining, 0),
     unlocated,
     end: stops.length > 0 ? end : null,
   };

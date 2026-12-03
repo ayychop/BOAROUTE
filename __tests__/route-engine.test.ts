@@ -7,6 +7,7 @@ import {
   nearestNeighbourOrder,
   planDayRoute,
   planWaypoints,
+  roleMinutesOnSite,
   storesInScope,
   twoOpt,
   type RoutableStore,
@@ -192,5 +193,47 @@ describe('monthProgress', () => {
     const p = monthProgress(two, { [two[0].id]: { count: 99, last: null } }, DEFAULT_FREQUENCIES);
     expect(p.done).toBe(DEFAULT_FREQUENCIES[two[0].grade]);
     expect(p.target).toBe(DEFAULT_FREQUENCIES[two[0].grade] + DEFAULT_FREQUENCIES[two[1].grade]);
+  });
+});
+
+describe('plan types', () => {
+  const targets = DEFAULT_FREQUENCIES;
+  const plan = (planType: 'targeted' | 'catchup' | 'light' | 'coverage', tallies = {}) => planDayRoute(stores, tallies, targets, HP13, { now, planType, maxStops: 6 });
+
+  it('targeted is the default and matches an unlabelled plan', () => {
+    const a = planDayRoute(stores, {}, targets, HP13, { now, maxStops: 6 });
+    expect(plan('targeted').stops.map((s) => s.store.id)).toEqual(a.stops.map((s) => s.store.id));
+  });
+
+  it('catch-up pushes to the stop limit regardless of the chosen count', () => {
+    expect(plan('catchup').stops).toHaveLength(8);
+  });
+
+  it('light day never exceeds 4 stops and stays tighter than catch-up', () => {
+    const light = plan('light');
+    expect(light.stops.length).toBeLessThanOrEqual(4);
+    expect(light.stops.length).toBeGreaterThan(0);
+    expect(light.totalKm).toBeLessThan(plan('catchup').totalKm);
+  });
+
+  it('coverage includes stores that already met their monthly target', () => {
+    const done: Record<string, { count: number; last: string | null }> = {};
+    for (const s of stores) done[s.id] = { count: 99, last: new Date(2026, 9, 1).toISOString() };
+    expect(plan('targeted', done).stops).toHaveLength(0);
+    expect(plan('coverage', done).stops.length).toBeGreaterThan(0);
+  });
+
+  it('coverage puts never-visited stores ahead of recently visited ones', () => {
+    const tallies: Record<string, { count: number; last: string | null }> = {};
+    for (const s of stores.slice(1)) tallies[s.id] = { count: 1, last: new Date(2026, 9, 11).toISOString() };
+    expect(plan('coverage', tallies).stops.map((s) => s.store.id)).toContain(stores[0].id);
+  });
+});
+
+describe('role on-site time', () => {
+  it('OTMs get 60 minutes, OMs 45 and everyone else the default', () => {
+    expect(roleMinutesOnSite('OTM')).toBe(60);
+    expect(roleMinutesOnSite('OM')).toBe(45);
+    expect(roleMinutesOnSite(null)).toBe(40);
   });
 });

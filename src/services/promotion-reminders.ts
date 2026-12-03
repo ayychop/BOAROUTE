@@ -1,6 +1,8 @@
 import * as Notifications from 'expo-notifications';
 import { formatDateTime } from '@/lib/format';
 import { isExpired, reminderTime, type Promotion } from '@/lib/promotions';
+import { channelFor, isMuted } from '@/lib/sound-mute';
+import { notifyAllowedAt } from '@/lib/work-status';
 import { PROMOTION_CHANNEL, configureNotifications, ensureNotificationPermission } from '@/services/notifications';
 
 export const PROMOTION_REMINDER_KIND = 'promotion-reminder';
@@ -17,6 +19,8 @@ export async function schedulePromotionReminder(promo: Promotion, now = Date.now
   try {
     const at = reminderTime(promo.expiresAt, now);
     if (at === null) return null;
+    // Only on a working day, and never while in a meeting or on a day off.
+    if (!notifyAllowedAt(new Date(at))) return null;
     if (!(await ensureNotificationPermission())) return null;
     const detail = promo.description ? ` ${promo.description.slice(0, 110)}` : '';
     return await Notifications.scheduleNotificationAsync({
@@ -24,9 +28,9 @@ export async function schedulePromotionReminder(promo: Promotion, now = Date.now
         title: `${promo.title} ends tomorrow`,
         body: `Expires ${formatDateTime(new Date(promo.expiresAt))}.${detail}`,
         data: { kind: PROMOTION_REMINDER_KIND, promotionId: promo.id },
-        sound: true,
+        sound: !isMuted(),
       },
-      trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: new Date(at), channelId: PROMOTION_CHANNEL },
+      trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: new Date(at), channelId: channelFor(PROMOTION_CHANNEL) },
     });
   } catch {
     return null;
@@ -47,7 +51,7 @@ export async function cancelPromotionReminder(reminderId: string | null | undefi
  * with more than a day left has exactly one, finished ones have none. Never
  * asks for permission. Returns the reminder id (or null) for each deal.
  */
-export async function syncPromotionReminders(list: Promotion[], now = Date.now()): Promise<Record<string, string | null>> {
+export async function syncPromotionReminders(list: Promotion[], now = Date.now(), { rebuild = false }: { rebuild?: boolean } = {}): Promise<Record<string, string | null>> {
   const result: Record<string, string | null> = {};
   try {
     await configureNotifications();
@@ -64,7 +68,12 @@ export async function syncPromotionReminders(list: Promotion[], now = Date.now()
     for (const [id, requests] of byPromotion) if (!known.has(id)) await Promise.all(requests.map((n) => cancelPromotionReminder(n.identifier)));
 
     for (const promo of list) {
-      const have = byPromotion.get(promo.id) ?? [];
+      let have = byPromotion.get(promo.id) ?? [];
+      // Rebuilding drops the queued one so it is rescheduled with the current sound setting.
+      if (rebuild) {
+        await Promise.all(have.map((n) => cancelPromotionReminder(n.identifier)));
+        have = [];
+      }
       const wanted = !isExpired(promo, now) && reminderTime(promo.expiresAt, now) !== null;
       if (!wanted) {
         await Promise.all(have.map((n) => cancelPromotionReminder(n.identifier)));

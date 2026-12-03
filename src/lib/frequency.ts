@@ -1,4 +1,4 @@
-import type { Grade, GradeTargets, LegacyOwner, Manager, Profile, Store, StoreOwner, TeamSeat } from './types';
+import type { Grade, GradeTargets, LegacyOwner, Manager, Profile, Store, StoreOwner, TeamSeat, UserRole } from './types';
 
 export const GRADES: Grade[] = ['A', 'B', 'C', 'D'];
 /** Store owners Jo can assign a store to (Admin > Store Management). */
@@ -17,16 +17,31 @@ export const TEAM_SEATS: TeamSeat[] = ['Sarah', 'David', 'Pete'];
 /** Default required monthly visits per grade (Jo's standard). */
 export const DEFAULT_FREQUENCIES: Readonly<GradeTargets> = Object.freeze({ A: 4, B: 3, C: 2, D: 1 });
 
+/** OTM monthly standard: A and B four visits, C two, D one. */
+export const OTM_FREQUENCIES: Readonly<GradeTargets> = Object.freeze({ A: 4, B: 4, C: 2, D: 1 });
+
+/** OM monthly standard: one visit per store, two for D grade. */
+export const OM_FREQUENCIES: Readonly<GradeTargets> = Object.freeze({ A: 1, B: 1, C: 1, D: 2 });
+
+/** The standard monthly targets for a field role; anyone without a role keeps Jo's default. */
+export function defaultTargetsFor(role: UserRole | null | undefined): GradeTargets {
+  if (role === 'OTM') return { ...OTM_FREQUENCIES };
+  if (role === 'OM') return { ...OM_FREQUENCIES };
+  return { ...DEFAULT_FREQUENCIES };
+}
+
 export const MAX_MONTHLY_TARGET = 12;
 
 /**
- * Everyone starts on the defaults (A 4, B 3, C 2, D 1). Any user, including
- * the admin, can override a grade from Route Settings; NULL means "default".
+ * Everyone starts on the standard for their role (OTM A4 B4 C2 D1, OM A1 B1 C1 D2,
+ * otherwise A4 B3 C2 D1). Any user, including the admin, can override a grade from
+ * Route Settings; NULL means "default".
  */
-export function targetsFor(profile: Pick<Profile, 'freq_a' | 'freq_b' | 'freq_c' | 'freq_d'> | null): GradeTargets {
-  if (!profile) return { ...DEFAULT_FREQUENCIES };
+export function targetsFor(profile: Pick<Profile, 'freq_a' | 'freq_b' | 'freq_c' | 'freq_d'> & Partial<Pick<Profile, 'user_role'>> | null): GradeTargets {
+  const base = defaultTargetsFor(profile?.user_role);
+  if (!profile) return base;
   const pick = (v: number | null | undefined, g: Grade) =>
-    v === null || v === undefined || !Number.isFinite(v) ? DEFAULT_FREQUENCIES[g] : Math.max(0, Math.min(MAX_MONTHLY_TARGET, Math.round(v)));
+    v === null || v === undefined || !Number.isFinite(v) ? base[g] : Math.max(0, Math.min(MAX_MONTHLY_TARGET, Math.round(v)));
   return {
     A: pick(profile.freq_a, 'A'),
     B: pick(profile.freq_b, 'B'),

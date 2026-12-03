@@ -2,6 +2,8 @@ import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 import { formatTime } from '@/lib/format';
 import { planReminders } from '@/lib/reminders';
+import { SILENT_SUFFIX, channelFor, isMuted } from '@/lib/sound-mute';
+import { notifyAllowedAt } from '@/lib/work-status';
 import type { WorkEvent } from '@/lib/types';
 
 export const REMINDER_CHANNEL = 'reminders';
@@ -18,7 +20,9 @@ export async function configureNotifications(): Promise<void> {
     handleNotification: async (n) => {
       // With the app open the full-screen clock-out alarm takes over (VisitAlarm).
       const inApp = (n.request.content.data as { kind?: string } | null)?.kind === 'visit-alarm';
-      return { shouldShowBanner: !inApp, shouldShowList: true, shouldPlaySound: !inApp, shouldSetBadge: false };
+      // In a meeting, on a day off or a non-working day nothing is shown, even if one was already queued.
+      const allowed = notifyAllowedAt(new Date());
+      return { shouldShowBanner: !inApp && allowed, shouldShowList: allowed, shouldPlaySound: !inApp && !isMuted() && allowed, shouldSetBadge: false };
     },
   });
   if (Platform.OS === 'android') {
@@ -38,6 +42,17 @@ export async function configureNotifications(): Promise<void> {
       lightColor: '#CDA960',
       vibrationPattern: [0, 200, 120, 200],
     });
+    // Silent twins, used while the mute switch is on (a channel's sound cannot change after it exists).
+    for (const id of [REMINDER_CHANNEL, PROMOTION_CHANNEL]) {
+      await Notifications.setNotificationChannelAsync(`${id}${SILENT_SUFFIX}`, {
+        name: id === REMINDER_CHANNEL ? 'Event reminders (muted)' : 'Promotion reminders (muted)',
+        description: 'Used while all sounds are muted in the app',
+        // eslint-disable-next-line import/namespace -- exported via `export *` from a .types module; exists at runtime
+        importance: Notifications.AndroidImportance.HIGH,
+        sound: null,
+        vibrationPattern: [0, 200, 120, 200],
+      });
+    }
   }
 }
 
@@ -81,9 +96,10 @@ export async function syncEventReminders(events: WorkEvent[], now = new Date()):
       jobs.push({ at: plan.morningOf, title: `Today: ${special}${ev.title}`, body: `Starts at ${formatTime(when)}.${ev.description ? ` ${ev.description}` : ''}` });
     }
     for (const job of jobs) {
+      if (!notifyAllowedAt(job.at)) continue;
       await Notifications.scheduleNotificationAsync({
-        content: { title: job.title, body: job.body, data: { kind: KIND, eventId: ev.id }, sound: true },
-        trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: job.at, channelId: REMINDER_CHANNEL },
+        content: { title: job.title, body: job.body, data: { kind: KIND, eventId: ev.id }, sound: !isMuted() },
+        trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: job.at, channelId: channelFor(REMINDER_CHANNEL) },
       });
       count++;
     }

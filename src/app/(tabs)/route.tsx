@@ -1,12 +1,13 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { View } from 'react-native';
 import { routeChoices, type RouteKind, type RouteOptionsResult } from '../../../supabase/functions/_shared/route-analysis';
 import { GradeBadge, ManagerBadge } from '@/components/badges';
-import { Chip, ToggleRow } from '@/components/controls';
+import { Chip, Segmented, ToggleRow } from '@/components/controls';
 import { GlassCard } from '@/components/GlassCard';
 import { HudMap } from '@/components/HudMap';
+import { MonthView } from '@/components/MonthView';
 import { DataErrorBanner, EmptyState, LoadingBlock } from '@/components/misc';
 import { StoreListSkeleton } from '@/components/Skeleton';
 import { IconButton, NeonButton } from '@/components/NeonButton';
@@ -22,7 +23,7 @@ import { formatMinutes } from '@/lib/format';
 import { storeTarget } from '@/lib/frequency';
 import { encodeNavRequest, type NavDestination } from '@/lib/nav-request';
 import { getPref, setPref } from '@/lib/prefs';
-import { DEFAULT_MAX_STOPS, MAX_STOPS_LIMIT, hasCoords, planDayRoute, planWaypoints, toLatLng } from '@/lib/route-engine';
+import { DEFAULT_MAX_STOPS, MAX_STOPS_LIMIT, OTM_MIN_STOPS, PLAN_TYPES, hasCoords, planDayRoute, planWaypoints, roleMinStops, roleMinutesOnSite, toLatLng, type PlanType } from '@/lib/route-engine';
 import { resolveStartPoint, startPointLabel } from '@/lib/start-point';
 import { isWorkingDate } from '@/lib/workdays';
 import { useAuth } from '@/providers/AuthProvider';
@@ -31,21 +32,31 @@ import { navigateWithWaze } from '@/services/drive';
 import { planRoute } from '@/services/routing';
 import { useTheme } from '@/theme/ThemeProvider';
 
-function readStops(): number {
+function readStops(min = 1): number {
   const n = Number(getPref('route.maxStops'));
-  return Number.isInteger(n) && n >= 1 && n <= MAX_STOPS_LIMIT ? n : DEFAULT_MAX_STOPS;
+  const saved = Number.isInteger(n) && n >= 1 && n <= MAX_STOPS_LIMIT ? n : DEFAULT_MAX_STOPS;
+  // Enforce the role minimum: an OTM's saved pref of 4 becomes 6.
+  return Math.max(saved, min);
 }
 
-export default function RouteScreen() {
+function TodayRoute({ modeToggle }: { modeToggle: ReactNode }) {
   const { palette } = useTheme();
-  const { profile } = useAuth();
+  const { profile, userRole } = useAuth();
+  const [planType, setPlanTypeState] = useState<PlanType>(() => {
+    const saved = getPref('route.planType');
+    return (PLAN_TYPES.some((p) => p.id === saved) ? saved : 'targeted') as PlanType;
+  });
+  const setPlanType = (t: PlanType) => { setPlanTypeState(t); setPref('route.planType', t); };
+  // OTM minimum only enforced on plans that target owed visits; light/coverage give full freedom.
+  const minStops = userRole === 'OTM' && (planType === 'targeted' || planType === 'catchup') ? roleMinStops(userRole) : 1;
+  const minutesOnSite = roleMinutesOnSite(userRole);
   const { myStores, tallies, targets, weekLocked, activeVisit, loading } = useData();
   // The shift calendar decides; the weekly pattern only applies until it is saved.
   const workingToday = isWorkingDate(new Date(), profile?.shift_dates ?? null, profile?.working_days);
   const { contentWidth, compact } = useLayout();
   const units = useUnits();
   const { point: home, error: homeError } = useHomePoint(profile?.starting_location);
-  const [maxStops, setMaxStops] = useState(readStops);
+  const [maxStops, setMaxStops] = useState(() => readStops(minStops));
   const [returnHome, setReturnHome] = useState(getPref('route.returnHome') !== 'false');
   // Where the day starts is set in Go Anywhere: home by default, current location, a store or an address.
   const startPoint = useStartPoint();
@@ -68,13 +79,15 @@ export default function RouteScreen() {
       start
         ? planDayRoute(myStores, tallies, targets, start, {
             maxStops,
+            minutesOnSite,
             end,
+            planType,
             // OMs who have used this week's visits at a store don't drive there again until Monday.
             excludeIds: startStore ? [startStore.id, ...weekLocked] : [...weekLocked],
             anchorNearStart: !!startStore,
           })
         : null,
-    [myStores, tallies, targets, weekLocked, start, end, startStore, maxStops],
+    [myStores, tallies, targets, weekLocked, start, end, startStore, maxStops, minutesOnSite, planType],
   );
   // Stores still owed visits this month but locked for the week (OM limit).
   const lockedOwed = useMemo(
@@ -186,27 +199,65 @@ export default function RouteScreen() {
     </GlassCard>
   );
 
+  // Stops-today chip options depend on plan type:
+  // catchup always uses max, so we show a single locked chip;
+  // light caps at 4; targeted/coverage respect the role minimum.
+  const stopChipOptions = (() => {
+    if (planType === 'catchup') return null; // shown as a note instead
+    const lo = planType === 'light' ? 1 : minStops;
+    const hi = planType === 'light' ? 4 : MAX_STOPS_LIMIT;
+    return Array.from({ length: hi - 2 }, (_, i) => i + 3).filter((n) => n >= lo && n <= hi);
+  })();
+
+  const activePlanMeta = PLAN_TYPES.find((p) => p.id === planType)!;
+
   const settings = (
     <GlassCard index={0}>
       <Txt variant="label" tone="dim" style={{ marginBottom: 8 }}>
-        Stops today
+        Plan type
       </Txt>
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-        {Array.from({ length: MAX_STOPS_LIMIT - 2 }, (_, i) => i + 3).map((n) => (
-          <Chip
-            key={n}
-            label={String(n)}
-            active={maxStops === n}
-            onPress={() => {
-              setMaxStops(n);
-              setPref('route.maxStops', String(n));
-            }}
-          />
-        ))}
-      </View>
+      <Segmented
+        options={PLAN_TYPES.map((p) => ({ value: p.id, label: p.label, icon: p.icon as never }))}
+        value={planType}
+        onChange={setPlanType}
+      />
+      <Txt variant="caption" tone="dim" style={{ marginTop: 6, marginBottom: 10 }}>
+        {activePlanMeta.hint}
+      </Txt>
+
+      {planType === 'catchup' ? (
+        <Txt variant="caption" tone="dim" style={{ marginBottom: 6 }}>
+          Pushing to {MAX_STOPS_LIMIT} stops to maximise coverage.
+        </Txt>
+      ) : (
+        <>
+          <Txt variant="label" tone="dim" style={{ marginBottom: 8 }}>
+            Stops today
+          </Txt>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+            {stopChipOptions?.map((n) => (
+              <Chip
+                key={n}
+                label={String(n)}
+                active={maxStops === n}
+                onPress={() => {
+                  setMaxStops(n);
+                  setPref('route.maxStops', String(n));
+                }}
+              />
+            ))}
+          </View>
+          {userRole === 'OTM' && planType === 'targeted' && (
+            <Txt variant="caption" tone="dim" style={{ marginTop: 6 }}>
+              OTM minimum is {OTM_MIN_STOPS} stores per day for frequency and coverage targets.
+            </Txt>
+          )}
+        </>
+      )}
+
       <ToggleRow
         label="Finish back at home"
-        hint={startStore ? `${profile?.starting_location ?? 'Home'} · otherwise the day ends at the last stop` : profile?.starting_location ?? undefined}
+        hint={startStore ? `${profile?.starting_location ?? 'Home'} - otherwise the day ends at the last stop` : profile?.starting_location ?? undefined}
         value={returnHome}
         onChange={(v) => {
           setReturnHome(v);
@@ -216,11 +267,11 @@ export default function RouteScreen() {
     </GlassCard>
   );
 
-  if (loading) return <Screen inTabs title="Today's route" kicker="Route engine"><StoreListSkeleton rows={4} label="Loading your route" /></Screen>;
+  if (loading) return <Screen inTabs title="Today's route" kicker="Route engine">{modeToggle}<StoreListSkeleton rows={4} label="Loading your route" /></Screen>;
 
   if (startError) {
     return (
-      <Screen inTabs title="Today's route" kicker="Route engine">
+      <Screen inTabs title="Today's route" kicker="Route engine">{modeToggle}
         {startPicker}
         <View style={{ height: 12 }} />
         <EmptyState icon="home-outline" title="Where do you start?" body={`${startError} Or pick another starting point in Go Anywhere.`} action={<NeonButton label="Choose starting point" size="sm" onPress={() => router.push('/go-anywhere')} />} />
@@ -230,18 +281,18 @@ export default function RouteScreen() {
 
   if (myStores.length === 0) {
     return (
-      <Screen inTabs title="Today's route" kicker="Route engine">
+      <Screen inTabs title="Today's route" kicker="Route engine">{modeToggle}
         <DataErrorBanner />
         <EmptyState icon="storefront-outline" title="No stores on your patch" body="Choose the stores you cover and the route engine plans your day around them." action={<NeonButton label="Choose my stores" size="sm" icon="storefront" onPress={() => router.push('/my-stores')} />} />
       </Screen>
     );
   }
 
-  if (!plan || !start) return <Screen inTabs title="Today's route" kicker="Route engine">{startPicker}<LoadingBlock label={startPoint.kind === 'here' ? 'Finding your location' : 'Locating your start'} /></Screen>;
+  if (!plan || !start) return <Screen inTabs title="Today's route" kicker="Route engine">{modeToggle}{startPicker}<LoadingBlock label={startPoint.kind === 'here' ? 'Finding your location' : 'Locating your start'} /></Screen>;
 
   if (plan.stops.length === 0) {
     return (
-      <Screen inTabs title="Today's route" kicker="Route engine">
+      <Screen inTabs title="Today's route" kicker="Route engine">{modeToggle}
         {dayOffNotice}
         {dayOffNotice && <View style={{ height: 12 }} />}
         {goAnywhere}
@@ -316,7 +367,7 @@ export default function RouteScreen() {
   const legFor = (i: number) => activeOption?.legs[i] ?? null;
 
   return (
-    <Screen inTabs title="Today's route" kicker={`${plan.stops.length} stops · ${plan.visitsRemaining} visits owed this month`}>
+    <Screen inTabs title="Today's route" kicker={`${plan.stops.length} stops · ${plan.visitsRemaining} visits owed this month`}>{modeToggle}
       <DataErrorBanner />
       {/* One stacked column at every width: Go Anywhere, start point, map preview, route, start, stops today. */}
       <View style={{ gap: 12 }}>
@@ -380,4 +431,39 @@ export default function RouteScreen() {
       )}
     </Screen>
   );
+}
+
+type RouteMode = 'today' | 'month';
+
+/** Today's route, or the whole month against target. The choice is remembered. */
+export default function RouteScreen() {
+  const [mode, setModeState] = useState<RouteMode>(() => (getPref('route.mode') === 'month' ? 'month' : 'today'));
+  const { myStores, tallies, targets, loading } = useData();
+  const setMode = (m: RouteMode) => {
+    setModeState(m);
+    setPref('route.mode', m);
+  };
+
+  const modeToggle = (
+    <View style={{ marginBottom: 12 }}>
+      <Segmented
+        options={[
+          { value: 'today', label: 'Today', icon: 'navigate' },
+          { value: 'month', label: 'Month', icon: 'calendar' },
+        ]}
+        value={mode}
+        onChange={setMode}
+      />
+    </View>
+  );
+
+  if (mode === 'month') {
+    return (
+      <Screen inTabs title="This month" kicker="Every store against its target">
+        {modeToggle}
+        {loading ? <StoreListSkeleton rows={4} label="Loading your month" /> : <MonthView stores={myStores} tallies={tallies} targets={targets} />}
+      </Screen>
+    );
+  }
+  return <TodayRoute modeToggle={modeToggle} />;
 }

@@ -26,7 +26,7 @@ import { geocode } from '@/lib/geo';
 import { encodeNavRequest } from '@/lib/nav-request';
 import { hasCoords, toLatLng } from '@/lib/route-engine';
 import { isVisitLimitError } from '@/lib/visit-limits';
-import { MIN_VISIT_MINUTES, VISIT_ALARM_MINUTES, formatCountdown, formatDuration, lockRemainingMs } from '@/lib/visit-timer';
+import { MIN_VISIT_MINUTES, formatCountdown, formatDuration, lockRemainingMs, visitAlarmMinutes } from '@/lib/visit-timer';
 import { supabase } from '@/lib/supabaseClient';
 import type { Task } from '@/lib/types';
 import { useAuth } from '@/providers/AuthProvider';
@@ -58,7 +58,7 @@ export default function StoreDetail() {
   const [pastOpen, setPastOpen] = useState(false);
   const [limitOpen, setLimitOpen] = useState(false);
   const [cheer, setCheer] = useState<{ text: string; done: boolean } | null>(null);
-  const { session } = useAuth();
+  const { session, userRole } = useAuth();
   const userId = session?.user.id ?? null;
   const [photoBusy, setPhotoBusy] = useState(false);
   // Photos saved during the visit running now (they link to it when it is completed).
@@ -343,7 +343,7 @@ export default function StoreDetail() {
             </Txt>
           ) : (
             <Txt variant="caption" tone="faint" align="center" style={{ marginTop: 8 }}>
-              Aim for {MIN_VISIT_MINUTES} minutes to an hour. The clock-out alarm sounds at {VISIT_ALARM_MINUTES} minutes.
+              Aim for {MIN_VISIT_MINUTES} to {visitAlarmMinutes(userRole)} minutes. The clock-out alarm sounds at {visitAlarmMinutes(userRole)} minutes.
             </Txt>
           )}
           <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>

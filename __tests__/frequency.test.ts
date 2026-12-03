@@ -72,3 +72,16 @@ describe('route scope', () => {
     expect(managerLabel('Marcia')).toBe("Marcia's Store");
   });
 });
+
+describe('role defaults', () => {
+  const base = { freq_a: null, freq_b: null, freq_c: null, freq_d: null };
+  it('OTMs: A and B four a month, C two, D one', () => {
+    expect(targetsFor({ ...base, user_role: 'OTM' })).toEqual({ A: 4, B: 4, C: 2, D: 1 });
+  });
+  it('OMs: one visit per store, two for D grade', () => {
+    expect(targetsFor({ ...base, user_role: 'OM' })).toEqual({ A: 1, B: 1, C: 1, D: 2 });
+  });
+  it('personal overrides still win over the role default', () => {
+    expect(targetsFor({ ...base, freq_a: 3, user_role: 'OM' })).toEqual({ A: 3, B: 1, C: 1, D: 2 });
+  });
+});

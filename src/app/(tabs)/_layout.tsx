@@ -9,12 +9,13 @@ import { useLayout } from '@/hooks/useLayout';
 import { useTheme } from '@/theme/ThemeProvider';
 
 const ICONS: Record<string, { on: keyof typeof Ionicons.glyphMap; off: keyof typeof Ionicons.glyphMap; label: string }> = {
-  index: { on: 'planet', off: 'planet-outline', label: 'Hub' },
-  route: { on: 'navigate', off: 'navigate-outline', label: 'Route' },
-  stores: { on: 'storefront', off: 'storefront-outline', label: 'Stores' },
-  events: { on: 'calendar', off: 'calendar-outline', label: 'Events' },
-  finances: { on: 'wallet', off: 'wallet-outline', label: 'Finances' },
-  profile: { on: 'person-circle', off: 'person-circle-outline', label: 'Me' },
+  index:      { on: 'planet',           off: 'planet-outline',           label: 'Hub' },
+  route:      { on: 'navigate',         off: 'navigate-outline',         label: 'Route' },
+  exceptions: { on: 'shield',           off: 'shield-outline',           label: 'Exempt' },
+  stores:     { on: 'storefront',       off: 'storefront-outline',       label: 'Stores' },
+  events:     { on: 'calendar',         off: 'calendar-outline',         label: 'Events' },
+  finances:   { on: 'wallet',           off: 'wallet-outline',           label: 'Finances' },
+  profile:    { on: 'person-circle',    off: 'person-circle-outline',    label: 'Me' },
 };
 
 /** On Android the keyboard would push the tab bar up over the form; hide it while typing. */
@@ -118,12 +119,13 @@ export default function TabsLayout() {
       tabBar={(props) => <NeonTabBar {...props} />}
       screenOptions={{ headerShown: false, sceneStyle: { backgroundColor: palette.bg[0] } }}
     >
-      <Tabs.Screen name="index" options={{ title: 'Hub' }} />
-      <Tabs.Screen name="route" options={{ title: 'Route' }} />
-      <Tabs.Screen name="stores" options={{ title: 'Stores' }} />
-      <Tabs.Screen name="events" options={{ title: 'Events' }} />
-      <Tabs.Screen name="finances" options={{ title: 'Finances' }} />
-      <Tabs.Screen name="profile" options={{ title: 'Me' }} />
+      <Tabs.Screen name="index"      options={{ title: 'Hub' }} />
+      <Tabs.Screen name="route"      options={{ title: 'Route' }} />
+      <Tabs.Screen name="exceptions" options={{ title: 'Exempt' }} />
+      <Tabs.Screen name="stores"     options={{ title: 'Stores' }} />
+      <Tabs.Screen name="events"     options={{ title: 'Events' }} />
+      <Tabs.Screen name="finances"   options={{ title: 'Finances' }} />
+      <Tabs.Screen name="profile"    options={{ title: 'Me' }} />
     </Tabs>
   );
 }

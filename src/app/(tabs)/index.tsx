@@ -13,10 +13,14 @@ import { CoverageCard } from '@/components/CoverageCard';
 import { DailyIQCard } from '@/components/DailyIQCard';
 import { GlassCard } from '@/components/GlassCard';
 import { DataErrorBanner, EmptyState } from '@/components/misc';
-import { NeonButton } from '@/components/NeonButton';
+import { IconButton, NeonButton } from '@/components/NeonButton';
 import { MotivationCard } from '@/components/MotivationCard';
 import { DashboardPlate } from '@/components/NumberPlate';
 import { Odometer } from '@/components/Odometer';
+import { CheckoutCard } from '@/components/CheckoutCard';
+import { MorningBanner } from '@/components/MorningBanner';
+import { WorkStatusCard } from '@/components/WorkStatusCard';
+import { useSoundMute } from '@/hooks/useSoundMute';
 import { Screen, SectionHeader } from '@/components/Screen';
 import { Txt } from '@/components/Txt';
 import { useLayout } from '@/hooks/useLayout';
@@ -37,6 +41,9 @@ import { promotionsSummary } from '@/lib/promotions';
 import { getPref, setPref } from '@/lib/prefs';
 import { vehicleFor } from '@/lib/vehicles';
 import { isWorkingDate, workingDatesLeft } from '@/lib/workdays';
+import { wasCheckinDismissed } from '@/lib/check-in';
+import { checkoutApplies } from '@/lib/checkout';
+import { useWorkStatus } from '@/lib/work-status';
 import { useAuth } from '@/providers/AuthProvider';
 import { useData } from '@/providers/DataProvider';
 import { COCKPIT_INK } from '@/theme/palettes';
@@ -98,8 +105,10 @@ function greetingForThisLaunch(): string {
 
 export default function Hub() {
   const { palette, phase } = useTheme();
-  const { profile, isAdmin } = useAuth();
-  const { myStores, patchStores, tallies, targets, events, expenses, mileage, visits, today, refresh } = useData();
+  const { profile, isAdmin, userRole } = useAuth();
+  const { muted, setSoundMuted } = useSoundMute();
+  const { myStores, patchStores, tallies, targets, events, expenses, mileage, visits, today, refresh, weekLocked, logPastVisits, undoLastVisit } = useData();
+  const workStatus = useWorkStatus();
   const { compact, expanded } = useLayout();
   const units = useUnits();
   const [refreshing, setRefreshing] = useState(false);
@@ -132,6 +141,9 @@ export default function Hub() {
   const workingToday = isWorkingDate(now, shiftDates, profile?.working_days);
   const daysLeft = workingDatesLeft(now, shiftDates, profile?.working_days);
   const owed = due.reduce((a, d) => a + d.remaining, 0);
+  // Morning check-in: stores still owed visits that an OM can still log this week, on a normal working day.
+  const checkinDue = useMemo(() => due.filter((d) => !weekLocked.has(d.store.id)), [due, weekLocked]);
+  const showCheckin = workStatus === 'working' && workingToday && checkinDue.length > 0 && !wasCheckinDismissed(today);
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -160,6 +172,12 @@ export default function Hub() {
           {greeting}
         </Txt>
       </View>
+      <IconButton
+        icon={muted ? 'volume-mute' : 'volume-high'}
+        label={muted ? 'Sounds are muted. Tap to unmute' : 'Mute all sounds'}
+        tone={muted ? 'gold' : 'default'}
+        onPress={() => setSoundMuted(!muted)}
+      />
     </View>
   );
 
@@ -324,6 +342,19 @@ export default function Hub() {
       {quickApps}
       {monthPicker}
       <DataErrorBanner />
+      <View style={{ marginBottom: 14 }}>
+        <WorkStatusCard />
+      </View>
+      {showCheckin && (
+        <View style={{ marginBottom: 14 }}>
+          <MorningBanner dueStores={checkinDue} today={today} logPastVisit={(id) => logPastVisits(id, 1)} undoLastVisit={undoLastVisit} />
+        </View>
+      )}
+      {checkoutApplies(userRole) && (
+        <View style={{ marginBottom: 14 }}>
+          <CheckoutCard />
+        </View>
+      )}
       {expanded ? (
         <View style={{ flexDirection: 'row', gap: 24, alignItems: 'flex-start' }}>
           <View style={{ flex: 1.1, gap: 14 }}>

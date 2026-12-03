@@ -1,6 +1,8 @@
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
-import { alarmAt } from '@/lib/visit-timer';
+import { SILENT_SUFFIX, channelFor, isMuted } from '@/lib/sound-mute';
+import { notifyAllowedAt } from '@/lib/work-status';
+import { VISIT_ALARM_MINUTES, alarmAt } from '@/lib/visit-timer';
 import { configureNotifications } from './notifications';
 
 /** Android fixes a channel's sound when it is created, so the voice clip needs a new channel id. */
@@ -36,6 +38,18 @@ async function configureVisitAlarm(): Promise<void> {
       lightColor: '#CDA960',
       bypassDnd: true,
     });
+    // Same buzz, no sound, for when everything is muted.
+    await Notifications.setNotificationChannelAsync(`${VISIT_ALARM_CHANNEL}${SILENT_SUFFIX}`, {
+      name: 'Visit clock-out alarm (muted)',
+      description: 'Vibrates when a store visit reaches its time limit, with no sound',
+      // eslint-disable-next-line import/namespace -- exported via `export *` from a .types module; exists at runtime
+      importance: Notifications.AndroidImportance.MAX,
+      sound: null,
+      vibrationPattern: ALARM_VIBRATION,
+      enableVibrate: true,
+      lightColor: '#CDA960',
+      bypassDnd: true,
+    });
   }
   await Notifications.setNotificationCategoryAsync(VISIT_ALARM_CATEGORY, [
     { identifier: ACTION_CONTINUE, buttonTitle: 'Continue visit', options: { opensAppToForeground: false } },
@@ -64,21 +78,27 @@ export async function cancelVisitAlarm(): Promise<void> {
  * Schedules the one-hour clock-out alarm so it fires even when the app is in
  * the background or closed. Asks for notification permission the first time.
  */
-export async function scheduleVisitAlarm(storeName: string, storeId: string, startedAt: string): Promise<boolean> {
+export async function scheduleVisitAlarm(storeName: string, storeId: string, startedAt: string, minutes = VISIT_ALARM_MINUTES): Promise<boolean> {
+  // No alarm in a meeting, on a day off or a non-working day (and no permission prompt for it).
+  if (!notifyAllowedAt(alarmAt(startedAt, minutes))) {
+    await cancelVisitAlarm().catch(() => {});
+    return false;
+  }
   await configureVisitAlarm();
   const perm = await Notifications.getPermissionsAsync();
   let granted = perm.granted;
   if (!granted && perm.canAskAgain) granted = (await Notifications.requestPermissionsAsync({ ios: { allowAlert: true, allowSound: true, allowBadge: false } })).granted;
   if (!granted) return false;
   await cancelVisitAlarm();
-  const at = alarmAt(startedAt);
+  const at = alarmAt(startedAt, minutes);
+  const limit = minutes === 60 ? 'One hour' : `${minutes} minutes`;
   if (at.getTime() <= Date.now()) return false;
   await Notifications.scheduleNotificationAsync({
     content: {
-      title: 'One hour in store: time to clock out',
-      body: `${storeName}: you have hit the hour. Clock out now, or tap Continue visit to stay.`,
+      title: `${limit} in store: time to clock out`,
+      body: `${storeName}: you have hit your time limit. Clock out now, or tap Continue visit to stay.`,
       data: { kind: VISIT_ALARM_KIND, storeId },
-      sound: VISIT_ALARM_SOUND,
+      sound: isMuted() ? false : VISIT_ALARM_SOUND,
       categoryIdentifier: VISIT_ALARM_CATEGORY,
       // Stays until it is answered.
       sticky: true,
@@ -87,7 +107,7 @@ export async function scheduleVisitAlarm(storeName: string, storeId: string, sta
       vibrate: ALARM_VIBRATION,
       interruptionLevel: 'timeSensitive',
     },
-    trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: at, channelId: VISIT_ALARM_CHANNEL },
+    trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: at, channelId: channelFor(VISIT_ALARM_CHANNEL) },
   });
   return true;
 }

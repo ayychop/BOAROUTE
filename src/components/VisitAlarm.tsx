@@ -7,7 +7,10 @@ import { useEffect, useRef, useState } from 'react';
 import { Alert, Modal, StyleSheet, Vibration, View } from 'react-native';
 import Animated, { Easing, cancelAnimation, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 import { useNow } from '@/hooks/useNow';
-import { alarmRinging, formatDuration } from '@/lib/visit-timer';
+import { useSoundMuted } from '@/lib/sound-mute';
+import { notifyAllowedAt, useWorkStatus } from '@/lib/work-status';
+import { alarmRinging, formatDuration, visitAlarmMinutes } from '@/lib/visit-timer';
+import { useAuth } from '@/providers/AuthProvider';
 import { useData } from '@/providers/DataProvider';
 import { ACTION_CLOCK_OUT, ACTION_CONTINUE, ALARM_VIBRATION, VISIT_ALARM_KIND } from '@/services/visit-alarm';
 import { COCKPIT_INK } from '@/theme/palettes';
@@ -19,18 +22,21 @@ import { Txt } from './Txt';
 const CHIME = require('../../assets/sounds/clock_out_alarm.wav');
 
 /** Loops the clock-out call and the vibration while `on`, and stops both the moment it turns off. */
-function useAlarmSignal(on: boolean) {
+function useAlarmSignal(on: boolean, muted: boolean) {
   const player = useRef<AudioPlayer | null>(null);
   useEffect(() => {
     if (!on) return;
-    try {
-      setAudioModeAsync({ playsInSilentMode: true, shouldPlayInBackground: false, interruptionMode: 'doNotMix' }).catch(() => {});
-      player.current ??= createAudioPlayer(CHIME);
-      player.current.loop = true;
-      player.current.seekTo(0).catch(() => {});
-      player.current.play();
-    } catch {
-      // No sound (for example muted media); the vibration and screen still alert.
+    // Muted: the vibration and the screen still alert, the chime does not play.
+    if (!muted) {
+      try {
+        setAudioModeAsync({ playsInSilentMode: true, shouldPlayInBackground: false, interruptionMode: 'doNotMix' }).catch(() => {});
+        player.current ??= createAudioPlayer(CHIME);
+        player.current.loop = true;
+        player.current.seekTo(0).catch(() => {});
+        player.current.play();
+      } catch {
+        // No sound (for example muted media); the vibration and screen still alert.
+      }
     }
     // `true` repeats the pattern until cancelled.
     Vibration.vibrate(ALARM_VIBRATION, true);
@@ -42,7 +48,7 @@ function useAlarmSignal(on: boolean) {
         // already released
       }
     };
-  }, [on]);
+  }, [on, muted]);
   useEffect(
     () => () => {
       player.current?.remove();
@@ -60,13 +66,16 @@ function useAlarmSignal(on: boolean) {
  */
 export function VisitAlarm() {
   const { activeVisit, stores, completeVisit, silenceVisitAlarm } = useData();
+  const { userRole } = useAuth();
   const now = useNow(activeVisit && !activeVisit.alarmSilenced ? 1000 : 60_000);
-  const ringing = alarmRinging(activeVisit, now);
+  // Subscribing re-renders this when Meeting or Day off is switched, so the alarm stops at once.
+  useWorkStatus();
+  const ringing = alarmRinging(activeVisit, now, visitAlarmMinutes(userRole)) && notifyAllowedAt(new Date(now));
   const [busy, setBusy] = useState<'continue' | 'clockout' | null>(null);
   const store = activeVisit ? stores.find((s) => s.id === activeVisit.storeId) : undefined;
   const minutes = activeVisit ? (now - new Date(activeVisit.startedAt).getTime()) / 60_000 : 0;
 
-  useAlarmSignal(ringing);
+  useAlarmSignal(ringing, useSoundMuted());
 
   const onContinue = async () => {
     setBusy('continue');

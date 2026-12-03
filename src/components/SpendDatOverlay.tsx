@@ -2,6 +2,7 @@ import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from 'expo-aud
 import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useEffect, useMemo, useRef } from 'react';
+import { isMuted } from '@/lib/sound-mute';
 import { Modal, Pressable, StyleSheet, View } from 'react-native';
 import Animated, {
   Easing,
@@ -211,7 +212,8 @@ export function SpendDatOverlay({ visible, onDone }: { visible: boolean; onDone:
     try {
       setAudioModeAsync({ playsInSilentMode: true, shouldPlayInBackground: false, interruptionMode: 'duckOthers' }).catch(() => {});
       const p = player.current;
-      if (p) {
+      // Muted: the haptic and the overlay still run, the sound does not.
+      if (p && !isMuted()) {
         p.volume = 1;
         // Exact seek (zero iOS tolerance) so the hook lands on the beat, then play.
         p.seekTo(CLIP_START_S, 0, 0)

@@ -27,7 +27,16 @@ describe('seed data', () => {
     expect(migration.match(/'David', 'reserved'/g)).toHaveLength(65);
     expect(migration).toContain("'HP13 6BU'");
     // The init migration holds all the seed data; later migrations are additive and never reseed.
-    expect(fs.readdirSync(path.join(root, 'supabase/migrations'))).toEqual(['20261025000000_boaroute_init.sql', '20261029000000_all_in_one.sql', '20261030000000_game_hub.sql']);
+    expect(fs.readdirSync(path.join(root, 'supabase/migrations'))).toEqual(['20261025000000_boaroute_init.sql', '20261029000000_all_in_one.sql', '20261030000000_game_hub.sql', '20261203000000_route_exceptions.sql']);
+  });
+
+  it('keeps the route exceptions migration additive and private to each user', () => {
+    const sql = fs.readFileSync(path.join(root, 'supabase/migrations/20261203000000_route_exceptions.sql'), 'utf8');
+    expect(sql).not.toMatch(/drop table|drop column|insert into public\.stores/i);
+    expect(sql).toContain('create table if not exists public.route_exceptions');
+    expect(sql).toContain('alter table public.route_exceptions enable row level security');
+    expect(sql).toContain('unique (user_id, date)');
+    expect(sql).toContain('user_id = auth.uid()');
   });
 
   it('keeps the game hub migration additive, private to each user, and tied to their own folder', () => {

@@ -5,12 +5,13 @@ import { useState } from 'react';
 import { Alert, Pressable, StyleSheet, View } from 'react-native';
 import { BRLogo } from '@/components/BRLogo';
 import { CarIllustration } from '@/components/CarIllustration';
-import { Field, Segmented } from '@/components/controls';
+import { Field, Segmented, ToggleRow } from '@/components/controls';
 import { GlassCard } from '@/components/GlassCard';
 import { NeonButton } from '@/components/NeonButton';
 import { Screen, SectionHeader } from '@/components/Screen';
 import { Txt } from '@/components/Txt';
 import { useLayout } from '@/hooks/useLayout';
+import { useSoundMute } from '@/hooks/useSoundMute';
 import { useUnits } from '@/hooks/useUnits';
 import { managerShort } from '@/lib/frequency';
 import { geocode, normalisePostcode } from '@/lib/geo';
@@ -75,6 +76,7 @@ export default function Me() {
   };
   const carWidth = Math.round(Math.min(150, Math.max(92, contentWidth * 0.34)));
   const { profile, isAdmin, updateProfile, signOut } = useAuth();
+  const { muted, setSoundMuted } = useSoundMute();
   const { managers, myStores, chosenStoreIds } = useData();
   const vehicle = vehicleFor(profile?.vehicle_model);
   const look = prefsFor(profile);
@@ -203,6 +205,12 @@ export default function Me() {
 
       <SectionHeader title="Settings" />
       <GlassCard>
+        <ToggleRow
+          label="Mute all sounds"
+          hint="Silences notifications, alarms, voice alerts and navigation voice. Vibration and on-screen alerts stay."
+          value={muted}
+          onChange={(v) => setSoundMuted(v)}
+        />
         <LinkRow icon="storefront" label="My stores" hint={`${myStores.length} stores on your patch`} href="/my-stores" />
         <LinkRow icon="calendar" label="Shift calendar" hint={shiftHint} href="/working-days" />
         <LinkRow icon="wallet" label="Budgets" hint={`Standard ${formatPence(budgets.standard)} · Sales Day / OOH ${formatPence(budgets.special)}`} href="/budget-settings" />

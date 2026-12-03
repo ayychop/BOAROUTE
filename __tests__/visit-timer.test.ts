@@ -128,3 +128,31 @@ describe('database enforces the visit rules', () => {
     expect(sql).not.toContain('set route_managers = null where role');
   });
 });
+
+describe('role alarm time', () => {
+  it('OMs get 45 minutes, everyone else an hour', () => {
+    const { visitAlarmMinutes, alarmAt: at, alarmRinging: ringing } = require('../src/lib/visit-timer');
+    expect(visitAlarmMinutes('OM')).toBe(45);
+    expect(visitAlarmMinutes('OTM')).toBe(60);
+    expect(visitAlarmMinutes(null)).toBe(60);
+    const start = new Date(2026, 9, 12, 9, 0).toISOString();
+    const t0 = new Date(start).getTime();
+    expect(at(start, 45).getTime()).toBe(t0 + 45 * 60_000);
+    expect(ringing({ storeId: 's', startedAt: start }, t0 + 44 * 60_000, 45)).toBe(false);
+    expect(ringing({ storeId: 's', startedAt: start }, t0 + 45 * 60_000, 45)).toBe(true);
+  });
+});
+
+describe('clock-out alarm only follows a clock-in', () => {
+  it('is scheduled in startVisit and nowhere else, and cleared when the visit ends', () => {
+    const fs = require('fs') as typeof import('fs');
+    const src = fs.readFileSync(require('path').join(__dirname, '../src/providers/DataProvider.tsx'), 'utf8');
+    expect(src.match(/scheduleVisitAlarm\(/g)).toHaveLength(1);
+    const start = src.indexOf('const startVisit');
+    const next = src.indexOf('const completeVisit');
+    expect(src.indexOf('scheduleVisitAlarm(')).toBeGreaterThan(start);
+    expect(src.indexOf('scheduleVisitAlarm(')).toBeLessThan(next);
+    // Completing, cancelling and silencing all clear it.
+    expect(src.match(/cancelVisitAlarm\(\)/g)!.length).toBeGreaterThanOrEqual(4);
+  });
+});

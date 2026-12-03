@@ -4,6 +4,7 @@ import * as Speech from 'expo-speech';
 import { Platform } from 'react-native';
 import { BoaRouteDrive } from '../../modules/boaroute-drive';
 import { getPref, setPref } from '@/lib/prefs';
+import { isMuted } from '@/lib/sound-mute';
 import { ALL_ALERTS_ON, CAMERA_CLIP_VOLUME, NAV_VOICE_WAIT_MS, alertPlaybackFiles, cuePhrase, isRecordedClip, parseToggle, parseVolume, type AlertToggles, type VoiceClip } from '@/lib/voice-alerts';
 
 /**
@@ -200,6 +201,7 @@ async function playRecordedNatively(clip: VoiceClip, uri: string, volume: number
  * (or finished, natively); never throws.
  */
 export async function playVoiceNote(clip: VoiceClip, { force = false }: { force?: boolean } = {}): Promise<boolean> {
+  if (isMuted()) return false;
   const recorded = isRecordedClip(clip);
   if (!force && !(clip === 'camera_approaching' ? cameraAlertsOn() : policeAlertsOn())) return false;
   const volume = recorded ? CAMERA_CLIP_VOLUME : voiceVolume();
@@ -252,7 +254,7 @@ async function playRecordingAnotherWay(clip: VoiceClip, volume: number): Promise
  * is switched off.
  */
 export function speakGuidance(text: string) {
-  if (!text || !voiceNavOn()) return;
+  if (!text || !voiceNavOn() || isMuted()) return;
   const volume = voiceVolume();
   if (volume <= 0) return;
   // The speech engine queues by default; a stale direction is worse than a missed one.

@@ -6,6 +6,13 @@ export const MIN_VISIT_MS = MIN_VISIT_MINUTES * 60_000;
 /** The aim is 25 minutes to an hour in store; at an hour the clock-out alarm sounds. */
 export const VISIT_ALARM_MINUTES = 60;
 export const VISIT_ALARM_MS = VISIT_ALARM_MINUTES * 60_000;
+/** OMs spend 45 minutes at most in a store, so their alarm sounds earlier. */
+export const OM_VISIT_ALARM_MINUTES = 45;
+
+/** Minutes into a visit when the clock-out alarm sounds for this role. */
+export function visitAlarmMinutes(role: string | null | undefined): number {
+  return role === 'OM' ? OM_VISIT_ALARM_MINUTES : VISIT_ALARM_MINUTES;
+}
 
 /** A visit that has been started but not completed yet (kept on the device). */
 export interface ActiveVisit {
@@ -17,14 +24,14 @@ export interface ActiveVisit {
 }
 
 /** When the clock-out alarm goes off for a visit. */
-export function alarmAt(startedAt: string): Date {
-  return new Date(new Date(startedAt).getTime() + VISIT_ALARM_MS);
+export function alarmAt(startedAt: string, minutes = VISIT_ALARM_MINUTES): Date {
+  return new Date(new Date(startedAt).getTime() + minutes * 60_000);
 }
 
 /** True from the hour mark until the alarm is silenced (Continue visit) or the visit ends (Clock out). */
-export function alarmRinging(visit: ActiveVisit | null, now: number): boolean {
+export function alarmRinging(visit: ActiveVisit | null, now: number, minutes = VISIT_ALARM_MINUTES): boolean {
   if (!visit || visit.alarmSilenced) return false;
-  return now >= alarmAt(visit.startedAt).getTime();
+  return now >= alarmAt(visit.startedAt, minutes).getTime();
 }
 
 /** Milliseconds until the visit may be completed, never negative. */

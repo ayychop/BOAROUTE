@@ -10,7 +10,8 @@ import { storesForPerson } from '@/lib/store-selection';
 import { supabase } from '@/lib/supabaseClient';
 import type { EventType, Expense, ExpenseCategory, Grade, GradeTargets, Manager, MileageLog, MileageType, Store, StoreOwner, Visit, WorkEvent } from '@/lib/types';
 import { VisitLimitError, isVisitLimitError, visitsLeftThisWeek, weekLockedIds, weeklyVisitCounts } from '@/lib/visit-limits';
-import { canCompleteVisit, parseActiveVisit, type ActiveVisit } from '@/lib/visit-timer';
+import { canCompleteVisit, parseActiveVisit, visitAlarmMinutes, type ActiveVisit } from '@/lib/visit-timer';
+import { setNotifySchedule } from '@/lib/work-status';
 import { deleteMedia } from '@/services/media';
 import { syncEventReminders } from '@/services/notifications';
 import { cancelVisitAlarm, scheduleVisitAlarm } from '@/services/visit-alarm';
@@ -130,6 +131,19 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const lastLoad = useRef(0);
   const retried = useRef<string | null>(null);
   const [retryTick, setRetryTick] = useState(0);
+  // Notifications only fire on working days, so the gate needs the shift calendar (or weekly pattern).
+  const shiftKey = JSON.stringify([profile?.shift_dates ?? null, profile?.working_days ?? null]);
+  const eventsRef = useRef<WorkEvent[]>([]);
+  useEffect(() => {
+    eventsRef.current = events;
+  });
+  useEffect(() => {
+    if (!profile) return;
+    setNotifySchedule(profile.shift_dates ?? null, profile.working_days ?? null);
+    // Reminders already queued were filtered by the old days; rebuild them.
+    if (eventsRef.current.length > 0) syncEventReminders(eventsRef.current).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shiftKey]);
   const activeKey = userId ? `visit.active.${userId}` : null;
   const [active, setActive] = useState<{ key: string | null; visit: ActiveVisit | null }>({ key: null, visit: null });
   const activeVisit = active.key === activeKey ? active.visit : activeKey ? parseActiveVisit(getPref(activeKey)) : null;
@@ -302,9 +316,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
       saveActive(visit);
       const name = stores.find((s) => s.id === storeId)?.name ?? 'Your store';
       // The alarm is a safety net; the visit clock runs without it.
-      scheduleVisitAlarm(name, storeId, visit.startedAt).catch(() => {});
+      scheduleVisitAlarm(name, storeId, visit.startedAt, visitAlarmMinutes(userRole)).catch(() => {});
     },
-    [activeVisit, saveActive, stores, leftThisWeek],
+    [activeVisit, saveActive, stores, leftThisWeek, userRole],
   );
 
   const completeVisit = useCallback(async () => {

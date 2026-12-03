@@ -2,6 +2,7 @@ import * as Haptics from 'expo-haptics';
 import * as Speech from 'expo-speech';
 import { useEffect, useMemo } from 'react';
 import { computeDue } from '@/lib/route-engine';
+import { isMuted } from '@/lib/sound-mute';
 import { useData } from '@/providers/DataProvider';
 import { CarAppService } from './CarAppService';
 import { EMPTY_CAR_CONTEXT, MAX_CAR_ROWS, type CarContext } from './car-templates';
@@ -37,9 +38,11 @@ export function CarBridge() {
       startVisit(storeId)
         .then(() => {
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-          Speech.speak(`Visit started at ${name}`, { language: 'en-GB' });
+          if (!isMuted()) Speech.speak(`Visit started at ${name}`, { language: 'en-GB' });
         })
-        .catch((e: unknown) => Speech.speak(e instanceof Error ? e.message : 'Could not start the visit.', { language: 'en-GB' }));
+        .catch((e: unknown) => {
+          if (!isMuted()) Speech.speak(e instanceof Error ? e.message : 'Could not start the visit.', { language: 'en-GB' });
+        });
     });
     return () => CarAppService.onStartVisit(null);
   }, [startVisit, patchStores]);
