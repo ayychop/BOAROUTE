@@ -66,6 +66,11 @@ export interface PlanOptions {
    * Defaults to 'targeted'. See PlanType for descriptions of each mode.
    */
   planType?: PlanType;
+  /**
+   * Plan exactly these stores (those still owed and not excluded) instead of
+   * choosing new ones. This is how a day's plan stays put while visits are done.
+   */
+  fixedIds?: readonly string[];
 }
 
 export const DEFAULT_MAX_STOPS = 6;
@@ -329,7 +334,11 @@ export function planDayRoute<S extends RoutableStore>(
   }
 
   let chosen: DueStore<S>[] = [];
-  if (candidates.length > 0) {
+  if (options.fixedIds) {
+    // The day is already planned: keep its stores, never pull in new ones.
+    const fixed = new Set(options.fixedIds);
+    chosen = candidates.filter((d) => fixed.has(d.store.id));
+  } else if (candidates.length > 0) {
     // From home the most urgent store anchors the day; from a store, the best urgent store nearby does.
     const anchor = options.anchorNearStart
       ? candidates.reduce((best, d) =>

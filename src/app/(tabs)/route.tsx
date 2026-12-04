@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { View } from 'react-native';
+import { Alert, View } from 'react-native';
 import { routeChoices, type RouteKind, type RouteOptionsResult } from '../../../supabase/functions/_shared/route-analysis';
 import { GradeBadge, ManagerBadge } from '@/components/badges';
 import { Chip, Segmented, ToggleRow } from '@/components/controls';
@@ -21,6 +21,7 @@ import { useUnits } from '@/hooks/useUnits';
 import { localDateString } from '@/lib/budget';
 import { formatMinutes } from '@/lib/format';
 import { storeTarget } from '@/lib/frequency';
+import { dayProgress, lockSignature, readCurrentLock, visitedTodayIds, writeDayLock } from '@/lib/day-plan';
 import { encodeNavRequest, type NavDestination } from '@/lib/nav-request';
 import { getPref, setPref } from '@/lib/prefs';
 import { DEFAULT_MAX_STOPS, MAX_STOPS_LIMIT, OTM_MIN_STOPS, PLAN_TYPES, hasCoords, planDayRoute, planWaypoints, roleMinStops, roleMinutesOnSite, toLatLng, type PlanType } from '@/lib/route-engine';
@@ -50,7 +51,7 @@ function TodayRoute({ modeToggle }: { modeToggle: ReactNode }) {
   // OTM minimum only enforced on plans that target owed visits; light/coverage give full freedom.
   const minStops = userRole === 'OTM' && (planType === 'targeted' || planType === 'catchup') ? roleMinStops(userRole) : 1;
   const minutesOnSite = roleMinutesOnSite(userRole);
-  const { myStores, tallies, targets, weekLocked, activeVisit, loading } = useData();
+  const { myStores, tallies, targets, weekLocked, activeVisit, loading, today } = useData();
   // The shift calendar decides; the weekly pattern only applies until it is saved.
   const workingToday = isWorkingDate(new Date(), profile?.shift_dates ?? null, profile?.working_days);
   const { contentWidth, compact } = useLayout();
@@ -74,21 +75,38 @@ function TodayRoute({ modeToggle }: { modeToggle: ReactNode }) {
   const [routeState, setRouteState] = useState<{ key: string; result: RouteOptionsResult; liveError: string | null } | null>(null);
   const [selected, setSelected] = useState<{ kind: RouteKind; n: number }>({ kind: 'recommended', n: 0 });
 
-  const plan = useMemo(
-    () =>
-      start
-        ? planDayRoute(myStores, tallies, targets, start, {
-            maxStops,
-            minutesOnSite,
-            end,
-            planType,
-            // OMs who have used this week's visits at a store don't drive there again until Monday.
-            excludeIds: startStore ? [startStore.id, ...weekLocked] : [...weekLocked],
-            anchorNearStart: !!startStore,
-          })
-        : null,
-    [myStores, tallies, targets, weekLocked, start, end, startStore, maxStops, minutesOnSite, planType],
-  );
+  // The day's stops are locked once planned: finishing a visit takes that store off the list instead of
+  // pulling in a new one. The lock lasts until midnight, or until the stop count or plan type changes.
+  const doneToday = useMemo(() => visitedTodayIds(myStores, tallies, today), [myStores, tallies, today]);
+  // A plain string for the dependency lists below; a Set cannot be tracked by the compiler.
+  const doneKey = useMemo(() => [...doneToday].sort().join(','), [doneToday]);
+  const sig = lockSignature(planType, maxStops);
+  // Read on every render: the effect below writes it without a re-render.
+  const lock = readCurrentLock(today, sig);
+  const lockKey = lock ? lock.ids.join(',') : '';
+  const [, bump] = useState(0);
+
+  const buildPlan = () => {
+    if (!start) return null;
+    const base = { minutesOnSite, end, planType, anchorNearStart: !!startStore };
+    // Stores already visited today never come back; OMs who used this week's visits wait until Monday.
+    const doneIds = doneKey ? doneKey.split(',') : [];
+    const excludeIds = [...(startStore ? [startStore.id] : []), ...weekLocked, ...doneIds];
+    if (lockKey) return planDayRoute(myStores, tallies, targets, start, { ...base, excludeIds, fixedIds: lockKey.split(',') });
+    // No plan yet today: pick the day's stores, counting any visits already made against the total.
+    const slots = maxStops - doneIds.length;
+    return planDayRoute(myStores, tallies, targets, start, { ...base, excludeIds, maxStops: Math.max(1, slots), fixedIds: slots <= 0 ? [] : undefined });
+  };
+  const plan = buildPlan();
+
+  // Lock the day's stores the first time they are planned.
+  useEffect(() => {
+    if (!plan || plan.stops.length === 0) return;
+    if (readCurrentLock(today, sig)) return;
+    writeDayLock({ date: today, sig, ids: plan.stops.map((s) => s.store.id), baseDone: doneKey ? doneKey.split(',').length : 0 });
+  }, [plan, today, sig, doneKey]);
+
+  const progress = dayProgress(lock, doneToday, plan?.stops.length ?? 0);
   // Stores still owed visits this month but locked for the week (OM limit).
   const lockedOwed = useMemo(
     () => myStores.filter((s) => weekLocked.has(s.id) && (tallies[s.id]?.count ?? 0) < storeTarget(s, targets)).length,
@@ -199,6 +217,36 @@ function TodayRoute({ modeToggle }: { modeToggle: ReactNode }) {
     </GlassCard>
   );
 
+  // Adds the next most useful store to today's plan. The day never grows unless asked.
+  const addStore = () => {
+    if (!start || !plan) return;
+    const planned = lock?.ids ?? plan.stops.map((s) => s.store.id);
+    const next = planDayRoute(myStores, tallies, targets, start, {
+      maxStops: 1,
+      minutesOnSite,
+      planType: planType === 'coverage' ? 'coverage' : 'targeted',
+      anchorNearStart: !!startStore,
+      excludeIds: [...planned, ...doneToday, ...weekLocked, ...(startStore ? [startStore.id] : [])],
+    });
+    const id = next.stops[0]?.store.id;
+    if (!id) {
+      Alert.alert('No other stores to add', 'Every other store on your patch has been visited today, has hit its target, or is used up for the week.');
+      return;
+    }
+    writeDayLock({ date: today, sig, ids: [...planned, id], baseDone: lock?.baseDone ?? doneToday.size });
+    bump((n) => n + 1);
+  };
+
+  const headHome = () => {
+    if (!home) return;
+    router.push({
+      pathname: '/navigate',
+      params: { req: encodeNavRequest({ from: 'here', to: [{ lat: home.lat, lng: home.lng, label: 'Home' }], prefer: 'recommended', title: 'Heading home' }) },
+    });
+  };
+
+  const addStoreButton = <NeonButton label="Add another store" icon="add-circle-outline" variant="ghost" full onPress={addStore} />;
+
   // Stops-today chip options depend on plan type:
   // catchup always uses max, so we show a single locked chip;
   // light caps at 4; targeted/coverage respect the role minimum.
@@ -267,6 +315,26 @@ function TodayRoute({ modeToggle }: { modeToggle: ReactNode }) {
     </GlassCard>
   );
 
+  const doneStores = myStores.filter((s) => doneToday.has(s.id));
+  const doneCard =
+    doneStores.length > 0 ? (
+      <GlassCard animateIn={false}>
+        <Txt variant="label" tone="dim" style={{ marginBottom: 6 }}>
+          Done today
+        </Txt>
+        <View style={{ gap: 6 }}>
+          {doneStores.map((s) => (
+            <View key={s.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Ionicons name="checkmark-circle" size={16} color={palette.success} />
+              <Txt variant="caption" tone="dim" numberOfLines={1} style={{ flex: 1 }}>
+                {s.name}
+              </Txt>
+            </View>
+          ))}
+        </View>
+      </GlassCard>
+    ) : null;
+
   if (loading) return <Screen inTabs title="Today's route" kicker="Route engine">{modeToggle}<StoreListSkeleton rows={4} label="Loading your route" /></Screen>;
 
   if (startError) {
@@ -289,6 +357,32 @@ function TodayRoute({ modeToggle }: { modeToggle: ReactNode }) {
   }
 
   if (!plan || !start) return <Screen inTabs title="Today's route" kicker="Route engine">{modeToggle}{startPicker}<LoadingBlock label={startPoint.kind === 'here' ? 'Finding your location' : 'Locating your start'} /></Screen>;
+
+  // Every planned stop is done: the day ends with the drive home.
+  if (plan.stops.length === 0 && progress.done > 0) {
+    return (
+      <Screen inTabs title="Today's route" kicker={`${progress.done} of ${progress.total} done`}>{modeToggle}
+        <View style={{ gap: 12 }}>
+          {dayOffNotice}
+          <GlassCard glow="gold" animateIn={false}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+              <Ionicons name="trophy" size={28} color={palette.gold} />
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Txt variant="title">Route complete for today</Txt>
+                <Txt variant="caption" tone="dim">
+                  {returnHome && home ? 'Every stop is done. Time to head home.' : 'Every stop on your plan is done.'}
+                </Txt>
+              </View>
+            </View>
+            {returnHome && home ? <NeonButton label="Navigate home" icon="home" variant="gold" size="lg" full onPress={headHome} style={{ marginTop: 14 }} /> : null}
+          </GlassCard>
+          {doneCard}
+          {addStoreButton}
+          {settings}
+        </View>
+      </Screen>
+    );
+  }
 
   if (plan.stops.length === 0) {
     return (
@@ -367,7 +461,7 @@ function TodayRoute({ modeToggle }: { modeToggle: ReactNode }) {
   const legFor = (i: number) => activeOption?.legs[i] ?? null;
 
   return (
-    <Screen inTabs title="Today's route" kicker={`${plan.stops.length} stops · ${plan.visitsRemaining} visits owed this month`}>{modeToggle}
+    <Screen inTabs title="Today's route" kicker={`${progress.done} of ${progress.total} done · ${plan.stops.length} to go`}>{modeToggle}
       <DataErrorBanner />
       {/* One stacked column at every width: Go Anywhere, start point, map preview, route, start, stops today. */}
       <View style={{ gap: 12 }}>
@@ -377,6 +471,7 @@ function TodayRoute({ modeToggle }: { modeToggle: ReactNode }) {
         <HudMap width={contentWidth} height={mapH} start={start} end={plan.end} stops={plan.stops.map((s) => toLatLng(s.store))} motorway={null} standard={activeOption?.geometry ?? points.map((p) => [p.lng, p.lat])} selected="standard" />
         {optionsBlock}
         {settings}
+        {doneCard}
       </View>
 
       <SectionHeader title={`Stops · ${formatMinutes(plan.onSiteMinutes)} on site`} />
@@ -423,6 +518,8 @@ function TodayRoute({ modeToggle }: { modeToggle: ReactNode }) {
           );
         })}
       </View>
+
+      <View style={{ marginTop: 14 }}>{addStoreButton}</View>
 
       {plan.unlocated.length > 0 && (
         <Txt variant="caption" tone="warning" style={{ marginTop: 12 }}>
